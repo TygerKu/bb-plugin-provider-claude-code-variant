@@ -1317,6 +1317,147 @@ describe("bridge", () => {
     }
   });
 
+  it("keeps the card's context reading through a compaction", async () => {
+    const bridge = createBridgeJsonRpcTestHarness(handleLine);
+    const queries: ControlledClaudeQuery[] = [];
+    queryMock.mockImplementation(() => {
+      const query = createControlledClaudeQuery();
+      queries.push(query);
+      return query;
+    });
+    // The probe that runs after the boundary reports the compacted size.
+    contextQueryMock.mockImplementation(() => {
+      const query = createControlledClaudeQuery();
+      query.getContextUsage = vi.fn().mockResolvedValue({
+        categories: [{ name: "Provider category", tokens: 31_056 }],
+        totalTokens: 31_056,
+        rawMaxTokens: 200_000,
+        model: "claude-test",
+        isAutoCompactEnabled: false,
+      });
+      return query;
+    });
+    const threadId = "thread-cache-stats-compaction";
+    const cacheStates = () =>
+      assembleCapturedThreadEvents(
+        bridge.messages,
+        "claude-code-variant",
+      ).flatMap((event) =>
+        event.type === "thread/extensionState/updated" &&
+        event.kind === "provider-claude-code-variant/cache-stats"
+          ? [event.payload]
+          : [],
+      );
+    const assistantMessage = {
+      type: "assistant",
+      message: {
+        id: "msg_before_compaction",
+        type: "message",
+        role: "assistant",
+        model: "claude-sonnet-5",
+        content: [{ type: "text", text: "hi", citations: null }],
+        container: null,
+        context_management: null,
+        stop_details: null,
+        stop_reason: "end_turn",
+        stop_sequence: null,
+        usage: {
+          ...createResultUsage(),
+          input_tokens: 1_000,
+          cache_read_input_tokens: 9_000,
+          cache_creation_input_tokens: 0,
+          output_tokens: 12,
+        },
+      },
+      parent_tool_use_id: null,
+      uuid: "00000000-0000-4000-8000-msg_before_compaction",
+      session_id: "session-1",
+    } satisfies SDKMessage;
+    try {
+      bridge.sendRequest(1, "thread/start", {
+        threadId,
+        cwd: "/tmp/worktree",
+        instructionMode: "append",
+        options: {
+          permissionMode: "accept-edits",
+          permissionScope: "workspace",
+          approvalReviewer: "user",
+          permissionEscalation: "ask",
+          instructions: "test",
+          providerOptions: { workflowsEnabled: false },
+        },
+      });
+      await bridge.waitForResponse(1);
+      bridge.sendRequest(
+        2,
+        "turn/start",
+        canonicalTurnParams({
+          threadId,
+          providerThreadId: threadId,
+          input: [{ type: "text", text: "hello" }],
+        }),
+      );
+      await readNextPrompt(getLatestQueryCall());
+      await bridge.waitForResponse(2);
+      queries[0].emit({
+        type: "system",
+        subtype: "init",
+        apiKeySource: "none",
+        claude_code_version: "2.1.285",
+        cwd: "/tmp/worktree",
+        tools: [],
+        mcp_servers: [],
+        model: "claude-opus-5-5",
+        permissionMode: "default",
+        slash_commands: [],
+        output_style: "default",
+        skills: [],
+        plugins: [],
+        uuid: "00000000-0000-4000-8000-000000000001",
+        session_id: threadId,
+      });
+
+      queries[0].emit(assistantMessage);
+      await vi.waitFor(() =>
+        expect(cacheStates().at(-1)).toMatchObject({
+          contextUsedTokens: 10_000,
+        }),
+      );
+
+      // The compaction completes the turn without reporting a post size; the
+      // card must not fall back to a dash while it waits for the next request.
+      queries[0].emit({
+        type: "system",
+        subtype: "status",
+        status: "compacting",
+        uuid: "00000000-0000-4000-8000-000000000002",
+        session_id: threadId,
+      });
+      queries[0].emit({
+        type: "system",
+        subtype: "compact_boundary",
+        uuid: "00000000-0000-4000-8000-000000000002",
+        session_id: threadId,
+        compact_metadata: {
+          trigger: "manual",
+          pre_tokens: 361_139,
+          post_tokens: 11_977,
+        },
+      });
+      // The boundary reports the summary alone; the probe that follows reports
+      // the whole session, the way bb's own context meter reads it.
+      await vi.waitFor(() =>
+        expect(cacheStates().at(-1)).toMatchObject({
+          contextUsedTokens: 31_056,
+          totals: { compactions: 1 },
+        }),
+      );
+    } finally {
+      await stopBridgeThread({ bridge, queries, threadId });
+      bridge.restore();
+    }
+  });
+
   it("reads cache counters from streamed deltas when the gateway zeroes assistant usage", async () => {
     const bridge = createBridgeJsonRpcTestHarness(handleLine);
     const queries: ControlledClaudeQuery[] = [];

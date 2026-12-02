@@ -212,6 +212,14 @@ export const claudeCompactBoundarySystemMessageSchema =
   claudeSystemMessageSchema
     .extend({
       subtype: z.literal("compact_boundary"),
+      compact_metadata: z
+        .object({
+          trigger: z.enum(["manual", "auto"]).optional(),
+          pre_tokens: z.number().int().nonnegative().optional(),
+          post_tokens: z.number().int().nonnegative().optional(),
+        })
+        .passthrough()
+        .optional(),
     })
     .passthrough();
 

@@ -1992,6 +1992,14 @@ function createOnSdkMessage(
                 args.threadIdRef.current,
                 snapshot.contextWindowTokens,
               );
+            // The probe's reading is the only context size available right
+            // after a compaction, so hand it to the card as well; the extra
+            // publish is what turns the card's "–" into the compacted size.
+            threadSession.translator.setClaudeReportedContextTokens(
+              args.threadIdRef.current,
+              snapshotCurrent ? snapshot.usedTokens : null,
+            );
+            publishCacheStats(threadSession, args.threadIdRef.current);
             sendThreadDeltas(args.threadIdRef.current, [
               snapshotCurrent
                 ? {

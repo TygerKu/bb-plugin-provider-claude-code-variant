@@ -395,6 +395,22 @@ interface ClaudeThreadDialectState {
   cumulativeTokens: ThreadEventTokenUsageBreakdown;
   promptCacheTtlMs: number | undefined;
   latestRequestContextTokens: number | undefined;
+  /**
+   * The last context size any source reported for this thread. Unlike
+   * `latestRequestContextTokens` it survives a turn boundary, because a
+   * surface that describes the conversation rather than one turn (the
+   * prompt-cache card) must not blank when the next turn has not reported
+   * yet — a compaction in particular starts a turn without one.
+   */
+  lastKnownContextTokens: number | undefined;
+  /**
+   * Whether `latestRequestContextTokens` came from a compaction boundary
+   * rather than a measured request. The boundary reports the summary's own
+   * size, which omits the system prompt and tools the session also carries,
+   * so the context-usage probe (the same source behind bb's context meter)
+   * may replace it.
+   */
+  contextTokensFromCompaction: boolean;
   latestProviderCheckpointId: string | undefined;
   lastModelFallback:
     | (ClaudeModelFallbackTransition & { segment: number })
@@ -419,6 +435,8 @@ function createThreadState(): ClaudeThreadDialectState {
     cumulativeTokens: ZERO_TOKEN_USAGE,
     promptCacheTtlMs: undefined,
     latestRequestContextTokens: undefined,
+    lastKnownContextTokens: undefined,
+    contextTokensFromCompaction: false,
     latestProviderCheckpointId: undefined,
     lastModelFallback: undefined,
     armedHardRateLimitRejection: undefined,
@@ -464,6 +482,16 @@ export function createClaudeDeltaTranslator(
     const created = createThreadState();
     statesByThreadId.set(key, created);
     return created;
+  }
+
+  /** Records the context size the provider reported for its latest request. */
+  function rememberRequestContextTokens(
+    state: ClaudeThreadDialectState,
+    tokens: number,
+  ): void {
+    state.latestRequestContextTokens = tokens;
+    state.lastKnownContextTokens = tokens;
+    state.contextTokensFromCompaction = false;
   }
 
   function mirrorOpenTurn(state: ClaudeThreadDialectState): void {
@@ -719,6 +747,19 @@ export function createClaudeDeltaTranslator(
     const compactBoundaryMessage =
       claudeCompactBoundarySystemMessageSchema.safeParse(event);
     if (compactBoundaryMessage.success) {
+      // A compaction replaces the conversation with a summary, so the size
+      // measured on the previous request no longer describes the thread and
+      // must not be shown against the new one. The boundary reports the size
+      // the summary produced; when it does not, both readings are dropped
+      // rather than left stale, and the context-usage probe that runs next
+      // fills them back in.
+      const postTokens =
+        compactBoundaryMessage.data.compact_metadata?.post_tokens;
+      const compactedTokens =
+        postTokens !== undefined && postTokens > 0 ? postTokens : undefined;
+      state.latestRequestContextTokens = compactedTokens;
+      state.lastKnownContextTokens = compactedTokens;
+      state.contextTokensFromCompaction = true;
       return [
         {
           kind: "context.compacted",
@@ -900,7 +941,7 @@ export function createClaudeDeltaTranslator(
           (state.latestRequestContextTokens ?? 0) > 0
         )
       ) {
-        state.latestRequestContextTokens = requestContextTokens;
+        rememberRequestContextTokens(state, requestContextTokens);
         deltas.push({
           kind: "contextWindow",
           used: requestContextTokens,
@@ -987,7 +1028,7 @@ export function createClaudeDeltaTranslator(
       const streamRequestContextTokens =
         extractClaudeStreamRequestContextTokens(message);
       if (streamRequestContextTokens !== null) {
-        state.latestRequestContextTokens = streamRequestContextTokens;
+        rememberRequestContextTokens(state, streamRequestContextTokens);
         if (state.mirror.turnOpen) {
           deltas.push({
             kind: "contextWindow",
@@ -1493,9 +1534,35 @@ export function createClaudeDeltaTranslator(
   } {
     const state = statesByThreadId.get(threadId);
     return {
-      usedTokens: state?.latestRequestContextTokens ?? null,
+      usedTokens:
+        state?.latestRequestContextTokens ?? state?.lastKnownContextTokens ?? null,
       contextWindowTokens: state?.selectedModelContextWindow ?? null,
     };
+  }
+
+  /**
+   * Records the context size the context-usage probe read from the session.
+   * The probe is the source behind bb's own context meter, so it refines the
+   * summary-only size a compaction boundary reported. It never replaces a
+   * size a request measured this turn, and it is not written to the request
+   * reading when there is none: the context-window delta treats that field as
+   * a measured prompt, and the card reads the probe's value through
+   * `getClaudeContextSnapshot`'s fallback instead. A null reading (the probe
+   * could not answer) leaves the last known size alone rather than blanking
+   * the card.
+   */
+  function setClaudeReportedContextTokens(
+    threadId: string,
+    usedTokens: number | null,
+  ): void {
+    if (usedTokens === null || !(usedTokens > 0)) {
+      return;
+    }
+    const state = stateFor({ threadId });
+    state.lastKnownContextTokens = usedTokens;
+    if (state.contextTokensFromCompaction) {
+      state.latestRequestContextTokens = usedTokens;
+    }
   }
 
   function setClaudeModelContextWindowHint(
@@ -1536,6 +1603,7 @@ export function createClaudeDeltaTranslator(
     getClaudeContextSnapshot,
     hasOpenTurn,
     setClaudeModelContextWindowHint,
+    setClaudeReportedContextTokens,
     setClaudeReportedContextWindow,
     translate,
   };

@@ -1787,6 +1787,130 @@ describe("claude compaction", () => {
       }),
     );
   });
+
+  describe("context size reported to the prompt-cache card", () => {
+    it("reports the size of the latest request", () => {
+      const harness = createClaudeDeltaHarness();
+      harness.translate(loadFixture("assistant-text.json"));
+
+      expect(harness.translator.getClaudeContextSnapshot("")).toEqual({
+        // 1523 uncached + 1200 cache reads.
+        usedTokens: 2_723,
+        contextWindowTokens: null,
+      });
+    });
+
+    it("survives the next turn before it reports, so a compaction is not shown as blank", () => {
+      const harness = createClaudeDeltaHarness();
+      harness.translate(loadFixture("assistant-text.json"));
+      // A new turn clears the request-scoped reading, and a compaction can
+      // start a turn without any request of its own.
+      harness.translate({
+        type: "system",
+        subtype: "status",
+        status: "compacting",
+        session_id: "sess-1",
+      });
+
+      expect(harness.translator.getClaudeContextSnapshot("").usedTokens).toBe(
+        2_723,
+      );
+    });
+
+    it("takes the size the compaction produced", () => {
+      const harness = createClaudeDeltaHarness();
+      harness.translate(loadFixture("assistant-text.json"));
+      harness.translate({
+        type: "system",
+        subtype: "status",
+        status: "compacting",
+        session_id: "sess-1",
+      });
+      harness.translate({
+        type: "system",
+        subtype: "compact_boundary",
+        session_id: "sess-1",
+        compact_metadata: { trigger: "manual", pre_tokens: 199_622, post_tokens: 16_941 },
+      });
+
+      expect(harness.translator.getClaudeContextSnapshot("").usedTokens).toBe(
+        16_941,
+      );
+    });
+
+    it("forgets a size the compaction replaced when it reported no post size", () => {
+      const harness = createClaudeDeltaHarness();
+      harness.translate(loadFixture("assistant-text.json"));
+      harness.translate({
+        type: "system",
+        subtype: "status",
+        status: "compacting",
+        session_id: "sess-1",
+      });
+      harness.translate({
+        type: "system",
+        subtype: "compact_boundary",
+        session_id: "sess-1",
+        compact_metadata: { trigger: "auto", pre_tokens: 199_622 },
+      });
+
+      expect(harness.translator.getClaudeContextSnapshot("").usedTokens).toBe(
+        null,
+      );
+    });
+
+    it("lets the probe refine the boundary's summary-only size", () => {
+      const harness = createClaudeDeltaHarness();
+      harness.translate(loadFixture("assistant-text.json"));
+      harness.translate({
+        type: "system",
+        subtype: "status",
+        status: "compacting",
+        session_id: "sess-1",
+      });
+      harness.translate({
+        type: "system",
+        subtype: "compact_boundary",
+        session_id: "sess-1",
+        compact_metadata: { trigger: "manual", pre_tokens: 361_139, post_tokens: 11_977 },
+      });
+      expect(harness.translator.getClaudeContextSnapshot("").usedTokens).toBe(
+        11_977,
+      );
+
+      // The probe counts the whole session, including the system prompt and
+      // tools the summary's own size leaves out.
+      harness.translator.setClaudeReportedContextTokens("", 31_056);
+      expect(harness.translator.getClaudeContextSnapshot("").usedTokens).toBe(
+        31_056,
+      );
+    });
+
+    it("takes a probed size for a gap but never over a measured request", () => {
+      const harness = createClaudeDeltaHarness();
+      harness.translator.setClaudeReportedContextTokens("", 16_941);
+      expect(harness.translator.getClaudeContextSnapshot("").usedTokens).toBe(
+        16_941,
+      );
+
+      harness.translate(loadFixture("assistant-text.json"));
+      harness.translator.setClaudeReportedContextTokens("", 99_999);
+      expect(harness.translator.getClaudeContextSnapshot("").usedTokens).toBe(
+        2_723,
+      );
+    });
+
+    it("ignores a probe that could not answer", () => {
+      const harness = createClaudeDeltaHarness();
+      harness.translate(loadFixture("assistant-text.json"));
+      harness.translator.setClaudeReportedContextTokens("", null);
+      harness.translator.setClaudeReportedContextTokens("", 0);
+
+      expect(harness.translator.getClaudeContextSnapshot("").usedTokens).toBe(
+        2_723,
+      );
+    });
+  });
 });
 
 describe("claude error translation", () => {
