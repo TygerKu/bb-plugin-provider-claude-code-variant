@@ -57,6 +57,7 @@ export type ClaudeSdkReasoningEffort =
 export type ClaudeMutableFlagSettings = {
   autoMemoryEnabled: boolean;
   enableWorkflows: boolean;
+  includeGitInstructions: boolean;
   effortLevel?: ClaudeSdkReasoningEffort;
   ultracode: boolean;
   fastMode: boolean;

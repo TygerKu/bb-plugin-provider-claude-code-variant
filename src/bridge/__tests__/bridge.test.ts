@@ -2001,6 +2001,7 @@ describe("bridge", () => {
     expect(options.settings).toEqual({
       autoMemoryEnabled: true,
       enableWorkflows: true,
+      includeGitInstructions: true,
       ultracode: true,
       fastMode: false,
     });
@@ -2029,6 +2030,7 @@ describe("bridge", () => {
     expect(options.settings).toEqual({
       autoMemoryEnabled: true,
       enableWorkflows: true,
+      includeGitInstructions: true,
       ultracode: false,
       fastMode: false,
     });
@@ -2077,6 +2079,7 @@ describe("bridge", () => {
     expect(options.settings).toEqual({
       autoMemoryEnabled: true,
       enableWorkflows: false,
+      includeGitInstructions: true,
       ultracode: false,
       fastMode: false,
     });
@@ -2103,9 +2106,32 @@ describe("bridge", () => {
     expect(options.settings).toEqual({
       autoMemoryEnabled: false,
       enableWorkflows: false,
+      includeGitInstructions: true,
       ultracode: false,
       fastMode: false,
     });
+  });
+
+  it("leaves the built-in git instructions on unless the setting turns them off", () => {
+    const base = {
+      chromeEnabled: false,
+      disable1MContext: false,
+      artifactsEnabled: false,
+      sandboxEnabled: true,
+      serviceTier: "default" as const,
+      workflowsEnabled: false,
+      cwd: "/tmp/worktree",
+      instructionMode: "append" as const,
+      permissionMode: "default" as const,
+      permissionScope: "workspace" as const,
+    };
+
+    expect(
+      buildSessionOptions({ ...base, gitInstructionsEnabled: false }, {}).settings,
+    ).toMatchObject({ includeGitInstructions: false });
+    expect(
+      buildSessionOptions({ ...base, gitInstructionsEnabled: true }, {}).settings,
+    ).toMatchObject({ includeGitInstructions: true });
   });
 
   it("leaves standard sessions on the default Claude tool preset", () => {
@@ -5418,7 +5444,7 @@ describe("bridge", () => {
     }
   });
 
-  it("applies turn model, reasoning, memory, and workflow settings live", async () => {
+  it("applies turn model, reasoning, memory, workflow, and git settings live", async () => {
     const bridge = createBridgeJsonRpcTestHarness(handleLine);
     const queries: ControlledClaudeQuery[] = [];
     queryMock.mockImplementation(() => {
@@ -5486,6 +5512,7 @@ describe("bridge", () => {
       expect(query.applyFlagSettings).toHaveBeenLastCalledWith({
         autoMemoryEnabled: false,
         enableWorkflows: true,
+        includeGitInstructions: true,
         effortLevel: "max",
         ultracode: false,
         fastMode: true,
@@ -5529,6 +5556,7 @@ describe("bridge", () => {
             workflowsEnabled: false,
             memoryEnabled: true,
             providerSubagentsEnabled: true,
+            gitInstructionsEnabled: false,
           },
         },
       });
@@ -5539,6 +5567,7 @@ describe("bridge", () => {
       expect(query.applyFlagSettings).toHaveBeenLastCalledWith({
         autoMemoryEnabled: true,
         enableWorkflows: false,
+        includeGitInstructions: false,
         effortLevel: "xhigh",
         ultracode: false,
         fastMode: false,

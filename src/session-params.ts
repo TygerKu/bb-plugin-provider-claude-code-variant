@@ -92,6 +92,7 @@ export type ClaudeSessionExecutionOptions = RuntimePermissionPolicy & {
   autoApprovePlansThreadScoped: boolean;
   memoryEnabled?: boolean | undefined;
   providerSubagentsEnabled?: boolean | undefined;
+  gitInstructionsEnabled?: boolean | undefined;
   skillRoots?: readonly ClaudeCodeSkillRoot[] | undefined;
 };
 
@@ -168,6 +169,7 @@ function buildInternalSessionParams(
     autoApprovePlansThreadScoped: args.options.autoApprovePlansThreadScoped,
     memoryEnabled: args.options.memoryEnabled,
     providerSubagentsEnabled: args.options.providerSubagentsEnabled,
+    gitInstructionsEnabled: args.options.gitInstructionsEnabled,
     ...(dynamicTools && dynamicTools.length > 0 ? { dynamicTools } : {}),
   };
 }
@@ -193,6 +195,7 @@ const claudeProviderOptionsSchema = z
     autoApprovePlans: z.boolean().optional(),
     memoryEnabled: z.boolean().optional(),
     providerSubagentsEnabled: z.boolean().optional(),
+    gitInstructionsEnabled: z.boolean().optional(),
     additionalWorkspaceWriteRoots: z.array(z.string()).optional(),
   })
   .passthrough();
@@ -271,6 +274,7 @@ export function buildClaudeSessionParams(
       ),
       memoryEnabled: providerOptions.memoryEnabled,
       providerSubagentsEnabled: providerOptions.providerSubagentsEnabled,
+      gitInstructionsEnabled: providerOptions.gitInstructionsEnabled ?? true,
     },
   });
 }
@@ -338,6 +342,7 @@ export function buildClaudeTurnParams(
     ),
     memoryEnabled: providerOptions.memoryEnabled,
     providerSubagentsEnabled: providerOptions.providerSubagentsEnabled,
+    gitInstructionsEnabled: providerOptions.gitInstructionsEnabled,
     ...(config ? { config } : {}),
     permissionMode: toClaudePermissionMode(args.options),
     permissionScope: args.options.permissionScope,

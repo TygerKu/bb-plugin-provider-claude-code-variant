@@ -68,6 +68,13 @@ export default function plugin(bb: BbPluginApi) {
         "Run Bash commands in Claude Code's sandbox in Accept Edits and Approve for me modes. Turn off to use Claude Code's own command approvals and sandbox settings instead.",
       default: true,
     },
+    gitInstructionsEnabled: {
+      type: "boolean",
+      label: "Include Claude Code git instructions",
+      description:
+        'On: send Claude Code\'s built-in commit and PR instructions, including "Commit or push only when the user asks" and "If on the default branch, branch first." Some models treat those defaults as outranking AGENTS.md. Off (the default): send neither those instructions nor the session-start git snapshot (branch, status, recent commits); git itself keeps working, and the project instructions alone decide when to commit, branch, and push. Applies to new conversations and after the next compaction.',
+      default: false,
+    },
     fullAccessApprovalsEnabled: {
       type: "boolean",
       label: "Approvals in Full Access",
@@ -215,6 +222,8 @@ export default function plugin(bb: BbPluginApi) {
         disable1MContext: context.settings.disable1MContext === true,
         artifactsEnabled: context.settings.artifactsEnabled === true,
         sandboxEnabled: context.settings.sandboxEnabled !== false,
+        gitInstructionsEnabled:
+          context.settings.gitInstructionsEnabled === true,
         fullAccessApprovalsEnabled:
           context.settings.fullAccessApprovalsEnabled === true,
         commandDescriptionsEnabled:

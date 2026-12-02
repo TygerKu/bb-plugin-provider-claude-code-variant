@@ -83,6 +83,7 @@ export const claudeThreadStartParamsSchema = z.object({
   ),
   memoryEnabled: z.boolean().optional(),
   providerSubagentsEnabled: z.boolean().optional(),
+  gitInstructionsEnabled: z.boolean().default(true),
   instructionMode: bridgeInstructionModeSchema,
   dynamicTools: z.array(dynamicToolSchema).optional(),
 });
@@ -120,6 +121,7 @@ export const claudeTurnStartParamsSchema = z.object({
   cacheStatsPolicy: claudeCacheStatsPolicySchema.optional(),
   memoryEnabled: z.boolean().optional(),
   providerSubagentsEnabled: z.boolean().optional(),
+  gitInstructionsEnabled: z.boolean().optional(),
   config: z.record(z.string(), z.unknown()).optional(),
   permissionMode: claudePermissionModeSchema,
   permissionScope: bridgePermissionScopeSchema,

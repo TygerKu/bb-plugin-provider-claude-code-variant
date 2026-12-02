@@ -32,6 +32,13 @@ export interface BuildSessionOptionsArgs {
   artifactsEnabled: boolean;
   sandboxEnabled: boolean;
   memoryEnabled?: boolean;
+  /**
+   * Whether Claude Code's built-in commit and PR instructions stay in the
+   * system prompt. Their "if on the default branch, branch first" rule is a
+   * CLI default, and some models treat it as outranking AGENTS.md; turning it
+   * off leaves git behavior to the project's own instructions.
+   */
+  gitInstructionsEnabled?: boolean;
 }
 
 type WorkspaceWriteSandboxArgs = Pick<
@@ -85,6 +92,7 @@ function buildFlagSettings(params: BuildSessionOptionsArgs): Settings {
     enableWorkflows: params.workflowsEnabled,
     ultracode: params.reasoningLevel === "ultracode",
     fastMode: params.serviceTier === "fast",
+    includeGitInstructions: params.gitInstructionsEnabled ?? true,
   };
 }
 
@@ -107,6 +115,7 @@ export function buildChromeExtraArgs(
 }
 
 export function buildMutableFlagSettings(args: {
+  gitInstructionsEnabled: boolean;
   memoryEnabled: boolean;
   reasoningLevel: ReasoningLevel | undefined;
   workflowsEnabled: boolean;
@@ -122,6 +131,7 @@ export function buildMutableFlagSettings(args: {
     ...(effortLevel !== undefined ? { effortLevel } : {}),
     ultracode: args.reasoningLevel === "ultracode",
     fastMode: args.serviceTier === "fast",
+    includeGitInstructions: args.gitInstructionsEnabled,
   };
 }
 

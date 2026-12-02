@@ -349,6 +349,7 @@ interface SessionConstructionConfig {
   dynamicTools: ThreadResumeParams["dynamicTools"];
   sessionOptions: Omit<
     BuildSessionOptionsArgs,
+    | "gitInstructionsEnabled"
     | "memoryEnabled"
     | "model"
     | "reasoningLevel"
@@ -364,6 +365,7 @@ interface ClaudeLiveSessionSettings {
   autoApprovePlans: boolean;
   autoApprovePlansThreadScoped: boolean;
   contextUsagePolicy: ClaudeContextUsagePolicy;
+  gitInstructionsEnabled: boolean;
   memoryEnabled: boolean;
   model?: string;
   providerSubagentsEnabled: boolean;
@@ -884,6 +886,7 @@ async function applyLiveSessionSettings(
   }
 
   if (
+    current.gitInstructionsEnabled !== next.gitInstructionsEnabled ||
     current.memoryEnabled !== next.memoryEnabled ||
     current.reasoningLevel !== next.reasoningLevel ||
     current.serviceTier !== next.serviceTier ||
@@ -895,6 +898,7 @@ async function applyLiveSessionSettings(
           ? undefined
           : toSdkEffort(next.reasoningLevel),
       settings: buildMutableFlagSettings({
+        gitInstructionsEnabled: next.gitInstructionsEnabled,
         memoryEnabled: next.memoryEnabled,
         reasoningLevel: next.reasoningLevel,
         workflowsEnabled: next.workflowsEnabled,
@@ -1155,6 +1159,7 @@ function toInitialLiveSessionSettings(
     autoApprovePlans: params.autoApprovePlans,
     autoApprovePlansThreadScoped: params.autoApprovePlansThreadScoped,
     contextUsagePolicy: params.contextUsagePolicy,
+    gitInstructionsEnabled: params.gitInstructionsEnabled,
     memoryEnabled: params.memoryEnabled ?? true,
     ...(params.model !== undefined ? { model: params.model } : {}),
     providerSubagentsEnabled: params.providerSubagentsEnabled ?? true,
@@ -1191,6 +1196,8 @@ function withTurnLiveSessionSettings(
       Object.hasOwn(params, "autoApprovePlansThreadScoped"),
     contextUsagePolicy:
       params.contextUsagePolicy ?? current.contextUsagePolicy,
+    gitInstructionsEnabled:
+      params.gitInstructionsEnabled ?? current.gitInstructionsEnabled,
     memoryEnabled: params.memoryEnabled ?? current.memoryEnabled,
     ...(model !== undefined ? { model } : {}),
     providerSubagentsEnabled:
