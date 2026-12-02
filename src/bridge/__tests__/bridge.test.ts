@@ -1438,6 +1438,126 @@ describe("bridge", () => {
     }
   });
 
+  it("keeps the last request's time when the result reports a session total", async () => {
+    const bridge = createBridgeJsonRpcTestHarness(handleLine);
+    const queries: ControlledClaudeQuery[] = [];
+    queryMock.mockImplementation(() => {
+      const query = createControlledClaudeQuery();
+      queries.push(query);
+      return query;
+    });
+    const threadId = "thread-cache-stats-result";
+    const cacheStates = () =>
+      assembleCapturedThreadEvents(
+        bridge.messages,
+        "claude-code-variant",
+      ).flatMap((event) =>
+        event.type === "thread/extensionState/updated" &&
+        event.kind === "provider-claude-code-variant/cache-stats"
+          ? [event.payload]
+          : [],
+      );
+    const streamEvent = (event: Record<string, unknown>): SDKMessage =>
+      ({
+        type: "stream_event",
+        event,
+        parent_tool_use_id: null,
+        uuid: "00000000-0000-4000-8000-000000000001",
+        session_id: "session-1",
+      }) as unknown as SDKMessage;
+    try {
+      bridge.sendRequest(1, "thread/start", {
+        threadId,
+        cwd: "/tmp/worktree",
+        instructionMode: "append",
+        options: {
+          permissionMode: "accept-edits",
+          permissionScope: "workspace",
+          approvalReviewer: "user",
+          permissionEscalation: "ask",
+          instructions: "test",
+          providerOptions: {
+            workflowsEnabled: false,
+            cacheStatsPolicy: {
+              windowSize: 5,
+              minHitPercent: 20,
+              consecutiveRequests: 0,
+            },
+          },
+        },
+      });
+      await bridge.waitForResponse(1);
+      bridge.sendRequest(
+        2,
+        "turn/start",
+        canonicalTurnParams({
+          threadId,
+          providerThreadId: threadId,
+          input: [{ type: "text", text: "hello" }],
+        }),
+      );
+      await readNextPrompt(getLatestQueryCall());
+      await bridge.waitForResponse(2);
+
+      queries[0].emit(
+        streamEvent({
+          type: "message_start",
+          message: { id: "msg_stream_1", model: "deepseek-v4.1-flash" },
+        }),
+      );
+      queries[0].emit(
+        streamEvent({
+          type: "message_delta",
+          delta: { stop_reason: "end_turn" },
+          usage: {
+            input_tokens: 1199,
+            cache_read_input_tokens: 15_232,
+            cache_creation_input_tokens: 0,
+            output_tokens: 1747,
+          },
+        }),
+      );
+      let before: Record<string, unknown> | undefined;
+      await vi.waitFor(() => {
+        const state = cacheStates().at(-1) as Record<string, unknown> | undefined;
+        expect(typeof state?.lastRequestLatencyMs).toBe("number");
+        before = state;
+      });
+
+      // The CLI's result carries the session's running API time, far larger
+      // than this one request; it must not replace the request's own reading.
+      queries[0].emit({
+        type: "result",
+        subtype: "success",
+        duration_ms: 90_000,
+        duration_api_ms: 90_000,
+        is_error: false,
+        num_turns: 1,
+        result: "ok",
+        stop_reason: "end_turn",
+        total_cost_usd: 0,
+        usage: { ...createResultUsage(), output_tokens: 1747 },
+        modelUsage: {},
+        permission_denials: [],
+        uuid: "00000000-0000-4000-8000-000000000004",
+        session_id: "session-1",
+      } satisfies SDKMessage);
+      await bridge.flushWork();
+
+      const after = cacheStates().at(-1) as Record<string, unknown>;
+      expect(after.lastApiDurationMs).toBe(before?.lastApiDurationMs);
+      expect(after.lastRequestLatencyMs).toBe(before?.lastRequestLatencyMs);
+      expect(after.lastTokensPerSecond).toBe(before?.lastTokensPerSecond);
+      expect(after.totals).toMatchObject({
+        apiDurationMs: (before?.totals as { apiDurationMs: number }).apiDurationMs,
+        turns: 1,
+      });
+    } finally {
+      await stopBridgeThread({ bridge, queries, threadId });
+      bridge.restore();
+    }
+  });
+
   it("lists a folder's commands from Claude Code without sending a prompt", async () => {
     const bridge = createBridgeJsonRpcTestHarness(handleLine);
     const close = vi.fn();

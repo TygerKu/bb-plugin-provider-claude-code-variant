@@ -67,6 +67,12 @@ export const claudeCacheStatsTotalsSchema = z.object({
   /** Requests whose usage was measured, plus failed ones. */
   requests: z.number().int().nonnegative().default(0),
   failedRequests: z.number().int().nonnegative().default(0),
+  /**
+   * Requests whose cache hit fell under the threshold in force when they were
+   * recorded. Unlike `consecutiveLow` this never resets, so the card can show
+   * how often the thread missed the cache in total.
+   */
+  lowHitRequests: z.number().int().nonnegative().default(0),
   inputTokens: z.number().int().nonnegative().default(0),
   outputTokens: z.number().int().nonnegative().default(0),
   cacheReadInputTokens: z.number().int().nonnegative().default(0),
@@ -141,6 +147,11 @@ export const claudeCacheStatsPersistedSchema = z.object({
   lastTokensPerSecond: z.number().nonnegative().nullable().default(null),
   lastRequestLatencyMs: z.number().int().nonnegative().nullable().default(null),
   lastApiDurationMs: z.number().int().nonnegative().nullable().default(null),
+  /**
+   * The CLI's last reported session-total API time. Kept so the next turn's
+   * own API time can be derived from the running total after a restart.
+   */
+  resultApiDurationMs: z.number().int().nonnegative().nullable().default(null),
   consecutiveLow: z.number().int().nonnegative().default(0),
   stoppedAt: z.number().int().nonnegative().nullable().default(null),
 });
@@ -166,10 +177,15 @@ export interface ClaudeCacheStatsSampleInput {
 /** What one finished turn reported about itself. */
 export interface ClaudeCacheStatsTurnInput {
   /**
-   * The CLI's own measure of the turn's API time, taken around the whole
-   * request including the network round trip.
+   * The CLI's session-total API time at this turn's end.
+   *
+   * The CLI keeps this in its cost ledger and reports the running total on
+   * every `result`, not the turn's own share, so it must be differenced
+   * against the previous result before it means anything. It covers the main
+   * loop, subagents, and retries, and a resumed session restores the ledger
+   * from the transcript.
    */
-  apiDurationMs?: number | null | undefined;
+  cumulativeApiDurationMs?: number | null | undefined;
   /** Output tokens the turn produced, for the rate. */
   outputTokens?: number | null | undefined;
   /** A rate the bridge measured itself, used when the CLI reported none. */
@@ -264,6 +280,8 @@ export class ClaudeCacheStatsTracker {
   private stoppedAt: number | null = null;
   private lastRequestLatencyMs: number | null = null;
   private lastApiDurationMs: number | null = null;
+  /** The CLI's running session-total API time, as of the last result. */
+  private resultApiDurationMs: number | null = null;
   private totals: ClaudeCacheStatsTotals = claudeCacheStatsTotalsSchema.parse(
     {},
   );
@@ -298,6 +316,7 @@ export class ClaudeCacheStatsTracker {
     tracker.lastTokensPerSecond = persisted.lastTokensPerSecond;
     tracker.lastRequestLatencyMs = persisted.lastRequestLatencyMs;
     tracker.lastApiDurationMs = persisted.lastApiDurationMs;
+    tracker.resultApiDurationMs = persisted.resultApiDurationMs;
     tracker.consecutiveLow = persisted.consecutiveLow;
     tracker.stoppedAt = persisted.stoppedAt;
     tracker.trimWindow();
@@ -316,6 +335,7 @@ export class ClaudeCacheStatsTracker {
       lastTokensPerSecond: this.lastTokensPerSecond,
       lastRequestLatencyMs: this.lastRequestLatencyMs,
       lastApiDurationMs: this.lastApiDurationMs,
+      resultApiDurationMs: this.resultApiDurationMs,
       consecutiveLow: this.consecutiveLow,
       stoppedAt: this.stoppedAt,
     };
@@ -356,9 +376,12 @@ export class ClaudeCacheStatsTracker {
       }
     }
     const first = this.totals.startedAt === null;
+    const isLowHit = sample.hitPercent < this.policy.minHitPercent;
     this.totals = {
       ...this.totals,
       requests: this.totals.requests + 1,
+      lowHitRequests:
+        this.totals.lowHitRequests + (isLowHit ? 1 : 0),
       inputTokens: this.totals.inputTokens + sample.inputTokens,
       outputTokens: this.totals.outputTokens + sample.outputTokens,
       cacheReadInputTokens:
@@ -377,10 +400,7 @@ export class ClaudeCacheStatsTracker {
       this.lastTokensPerSecond = sample.tokensPerSecond;
     }
     this.trimWindow();
-    this.consecutiveLow =
-      sample.hitPercent < this.policy.minHitPercent
-        ? this.consecutiveLow + 1
-        : 0;
+    this.consecutiveLow = isLowHit ? this.consecutiveLow + 1 : 0;
     if (
       this.stoppedAt === null &&
       this.policy.consecutiveRequests > 0 &&
@@ -416,18 +436,39 @@ export class ClaudeCacheStatsTracker {
   }
 
   /**
-   * Adopts a finished turn's own numbers: the API time it measured around the
-   * whole request and the output tokens it produced, which together give the
-   * end-to-end rate.
+   * Adopts a finished turn's own numbers: how much API time the turn added and
+   * the output tokens it produced, which together give its rate.
+   *
+   * The CLI reports session-cumulative API time, so the turn's share is the
+   * growth since the previous result. A value below the previous one means a
+   * new CLI process (or a reset ledger) started over, and the value already is
+   * the turn's own. `applyToLast: false` keeps the card on the last request's
+   * own readings, which is what the bridge does whenever it timed the turn's
+   * requests itself; the turn figure is then only a cross-check.
+   *
+   * Returns the turn's own API time, or null when the result carried none.
    */
-  recordTurn(turn: ClaudeCacheStatsTurnInput): void {
-    const apiDurationMs =
-      typeof turn.apiDurationMs === "number" &&
-      Number.isFinite(turn.apiDurationMs) &&
-      turn.apiDurationMs >= 0
-        ? Math.round(turn.apiDurationMs)
+  recordTurn(
+    turn: ClaudeCacheStatsTurnInput,
+    options: { applyToLast?: boolean } = {},
+  ): number | null {
+    const cumulativeApiDurationMs =
+      typeof turn.cumulativeApiDurationMs === "number" &&
+      Number.isFinite(turn.cumulativeApiDurationMs) &&
+      turn.cumulativeApiDurationMs >= 0
+        ? Math.round(turn.cumulativeApiDurationMs)
         : null;
-    if (apiDurationMs !== null) {
+    let apiDurationMs: number | null = null;
+    if (cumulativeApiDurationMs !== null) {
+      const previous = this.resultApiDurationMs;
+      apiDurationMs =
+        previous !== null && cumulativeApiDurationMs >= previous
+          ? cumulativeApiDurationMs - previous
+          : cumulativeApiDurationMs;
+      this.resultApiDurationMs = cumulativeApiDurationMs;
+    }
+    const applyToLast = options.applyToLast !== false;
+    if (applyToLast && apiDurationMs !== null) {
       this.lastApiDurationMs = apiDurationMs;
       this.lastRequestLatencyMs = apiDurationMs;
     }
@@ -437,6 +478,9 @@ export class ClaudeCacheStatsTracker {
       turn.outputTokens > 0
         ? turn.outputTokens
         : null;
+    if (!applyToLast) {
+      return apiDurationMs;
+    }
     // The rate covers the whole request, so it matches what the provider's
     // own dashboard reports for it: output tokens over the API time.
     const measuredRate =
@@ -455,6 +499,7 @@ export class ClaudeCacheStatsTracker {
       this.lastTokensPerSecond =
         Math.round((outputTokens / (apiDurationMs / 1_000)) * 10) / 10;
     }
+    return apiDurationMs;
   }
 
   /** Marks a request as failed; counts it once even if it reports repeatedly. */

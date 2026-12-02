@@ -328,6 +328,51 @@ describe("ClaudeCacheStatsStreamReader request clock", () => {
     ).toMatchObject({ requestLatencyMs: 2_000, tokensPerSecond: 150 });
   });
 
+  it("keeps a trailing delta measured from its own request, not the next one", () => {
+    const reader = new ClaudeCacheStatsStreamReader();
+    reader.noteRequestStart(0);
+    reader.read(streamEvent({ type: "message_start", message: { id: "m1" } }), 0);
+    reader.read(
+      streamEvent({ type: "message_delta", usage: { output_tokens: 100 } }),
+      2_000,
+    );
+    // The tool runs and its result is delivered before the response's last
+    // delta: the tool result starts the next request, but m1 must not retime.
+    reader.noteRequestStart(2_100);
+    expect(
+      reader.read(
+        streamEvent({ type: "message_delta", usage: { output_tokens: 400 } }),
+        2_200,
+      ),
+    ).toMatchObject({
+      messageId: "m1",
+      requestLatencyMs: 2_200,
+      tokensPerSecond: expect.closeTo(181.8, 1),
+    });
+  });
+
+  it("keeps the top-level id when a subagent stream starts mid-response", () => {
+    const reader = new ClaudeCacheStatsStreamReader();
+    reader.noteRequestStart(0);
+    reader.read(streamEvent({ type: "message_start", message: { id: "m1" } }), 0);
+    reader.read(
+      streamEvent(
+        { type: "message_start", message: { id: "sub_1", model: "haiku" } },
+        "toolu_01",
+      ),
+      1_000,
+    );
+    expect(
+      reader.read(
+        streamEvent({
+          type: "message_delta",
+          usage: { input_tokens: 1, cache_read_input_tokens: 9, output_tokens: 20 },
+        }),
+        2_000,
+      ),
+    ).toMatchObject({ messageId: "m1", requestLatencyMs: 2_000 });
+  });
+
   it("treats a new turn as a new first request", () => {
     const reader = new ClaudeCacheStatsStreamReader();
     reader.noteRequestStart(0);
@@ -348,7 +393,7 @@ describe("ClaudeCacheStatsStreamReader request clock", () => {
 });
 
 describe("readClaudeCacheStatsTurn", () => {
-  it("reads the CLI's locally measured turn numbers", () => {
+  it("reads the CLI's session-total API time as a cumulative figure", () => {
     expect(
       readClaudeCacheStatsTurn({
         type: "result",
@@ -356,10 +401,10 @@ describe("readClaudeCacheStatsTurn", () => {
         duration_api_ms: 1_234,
         total_cost_usd: 0.02,
       } as unknown as SDKMessage),
-    ).toEqual({ apiDurationMs: 1_234, outputTokens: null });
+    ).toEqual({ cumulativeApiDurationMs: 1_234, outputTokens: null });
   });
 
-  it("takes the rate from the turn's output tokens over its API time", () => {
+  it("reports the turn's output tokens alongside the cumulative time", () => {
     expect(
       readClaudeCacheStatsTurn({
         type: "result",
@@ -368,7 +413,7 @@ describe("readClaudeCacheStatsTurn", () => {
         total_cost_usd: 0,
         usage: { input_tokens: 44_487, output_tokens: 90 },
       } as unknown as SDKMessage),
-    ).toMatchObject({ apiDurationMs: 2_400, outputTokens: 90 });
+    ).toMatchObject({ cumulativeApiDurationMs: 2_400, outputTokens: 90 });
   });
 
   it("ignores non-result messages and missing fields", () => {

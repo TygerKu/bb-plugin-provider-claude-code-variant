@@ -76,6 +76,14 @@ function formatTotalDuration(ms: number): string {
   return restMinutes > 0 ? `${hours}h ${restMinutes}m` : `${hours}h`;
 }
 
+/**
+ * A session counter that is known even when it is zero: a thread that ran no
+ * tools has 0s of tool time, not an unknown value, so it must not read as "–".
+ */
+function sessionDuration(ms: number): string {
+  return ms <= 0 ? "0s" : formatTotalDuration(ms);
+}
+
 function formatDuration(ms: number | null): string {
   if (ms === null) {
     return "–";
@@ -239,10 +247,12 @@ function DetailRow({
   label,
   value,
   valueColor = "var(--foreground)",
+  title,
 }: {
   label: string;
   value: string;
   valueColor?: string;
+  title?: string;
 }) {
   // One row per reading, the way the Git card lists changed files: a grid so
   // every value lines up in the same column, a fixed line height, and a hover
@@ -250,7 +260,10 @@ function DetailRow({
   // panel reads as one block and the eye loses which value belongs to which
   // label.
   return (
-    <div className="-mx-1 grid grid-cols-[minmax(0,1fr)_auto] items-baseline gap-x-4 rounded px-1 leading-5 transition-colors hover:bg-[var(--bui-hover,var(--state-hover))]">
+    <div
+      title={title}
+      className="-mx-1 grid grid-cols-[minmax(0,1fr)_auto] items-baseline gap-x-4 rounded px-1 leading-5 transition-colors hover:bg-[var(--bui-hover,var(--state-hover))]"
+    >
       <span className="truncate text-muted-foreground">{label}</span>
       <span
         className="shrink-0 tabular-nums"
@@ -273,6 +286,8 @@ function SessionTotals({ state }: { state: ClaudeCacheStatsState }) {
     totals.requests === 0
       ? null
       : Math.max(0, completed) / totals.requests;
+  const lowHitShare =
+    totals.requests === 0 ? null : totals.lowHitRequests / totals.requests;
   return (
     <>
       <div className="mt-2 border-t border-[var(--bui-line,var(--border))] pt-1.5 pb-0.5 text-subtle-foreground/80 uppercase tracking-wide">
@@ -297,6 +312,17 @@ function SessionTotals({ state }: { state: ClaudeCacheStatsState }) {
         }
       />
       <DetailRow
+        label={`Low-hit requests (under ${formatPercent(state.minHitPercent)})`}
+        value={
+          lowHitShare === null
+            ? "–"
+            : `${totals.lowHitRequests.toLocaleString()} (${formatPercent(lowHitShare * 100)})`
+        }
+        valueColor={
+          totals.lowHitRequests > 0 ? "var(--bbcc-miss)" : "var(--bbcc-hit)"
+        }
+      />
+      <DetailRow
         label="Tokens (input / output)"
         value={`${formatTotalTokens(totals.inputTokens)} / ${formatTotalTokens(totals.outputTokens)}`}
         valueColor="var(--foreground)"
@@ -312,22 +338,23 @@ function SessionTotals({ state }: { state: ClaudeCacheStatsState }) {
         valueColor="var(--bbcc-speed)"
       />
       <DetailRow
-        label="Session cache hit"
+        label="Session cache hit (by tokens)"
         value={
           state.sessionHitPercent === null
             ? "–"
             : formatPercent(state.sessionHitPercent)
         }
         valueColor="var(--bbcc-hit)"
+        title="All cached tokens divided by all prompt tokens in this session; a long prompt weighs more than a short one. The gateway dashboard's average gives every request the same weight instead."
       />
       <DetailRow
         label="API time"
-        value={formatTotalDuration(totals.apiDurationMs)}
+        value={sessionDuration(totals.apiDurationMs)}
         valueColor="var(--bbcc-time)"
       />
       <DetailRow
         label="Tool time"
-        value={formatTotalDuration(totals.toolDurationMs)}
+        value={sessionDuration(totals.toolDurationMs)}
         valueColor="var(--bbcc-time)"
       />
       <DetailRow
@@ -338,7 +365,7 @@ function SessionTotals({ state }: { state: ClaudeCacheStatsState }) {
       {totals.startedAt === null ? null : (
         <DetailRow
           label="Measuring since"
-          value={new Date(totals.startedAt).toLocaleString()}
+          value={formatTimestamp(totals.startedAt) ?? "–"}
           valueColor="var(--muted-foreground)"
         />
       )}
@@ -397,6 +424,7 @@ function CacheStatsDetails({ state }: { state: ClaudeCacheStatsState }) {
             : formatPercent(state.averageHitPercent)
         }
         valueColor="var(--bbcc-average)"
+        title="Mean of each request's own cache hit rate over the recent-request window; every request counts equally, which is what a gateway dashboard reports."
       />
       <DetailRow
         label="Lowest in window"
@@ -414,7 +442,9 @@ function CacheStatsDetails({ state }: { state: ClaudeCacheStatsState }) {
           valueColor="var(--bbcc-context)"
         />
       )}
-      <SessionTotals state={state} />
+      {/* The run is a live counter, not a session total: one good request
+          resets it, so it belongs with the current readings above the
+          Session block rather than inside it. */}
       <DetailRow
         label={`Low-hit run (under ${formatPercent(state.minHitPercent)})`}
         value={
@@ -434,6 +464,7 @@ function CacheStatsDetails({ state }: { state: ClaudeCacheStatsState }) {
           the consecutive limit in Settings, or start a new thread.
         </p>
       ) : null}
+      <SessionTotals state={state} />
     </div>
   );
 }

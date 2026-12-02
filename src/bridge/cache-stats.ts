@@ -127,10 +127,26 @@ export class ClaudeCacheStatsStreamReader {
   private currentMessageId: string | null = null;
   private currentModel: string | null = null;
   private requestStartedAt: number | null = null;
+  /**
+   * The request clock captured when the current message was announced.
+   *
+   * Claude Code delivers a message's trailing `message_delta` on its own
+   * schedule: when a tool runs fast, the tool result reaches the bridge first,
+   * which moves `requestStartedAt` to the next request. Measuring the trailing
+   * delta against that moved clock reported the gap to the tool result (tens of
+   * milliseconds) instead of the request, and a response of a few hundred
+   * tokens over 40ms read as tens of thousands of tokens per second. Pinning
+   * the clock per message keeps every delta of one response measured from the
+   * request that produced it, whatever order the tool result arrives in.
+   */
+  private messageRequestStartedAt: number | null = null;
 
   /**
    * Marks the start of the next request: the prompt was pushed, or a tool
    * result was delivered and Claude Code is about to ask again.
+   *
+   * `message_start` captures this value for the message it announces, so a
+   * later tool result cannot retime a response that is still streaming.
    */
   noteRequestStart(at: number = Date.now()): void {
     this.requestStartedAt = at;
@@ -147,6 +163,12 @@ export class ClaudeCacheStatsStreamReader {
     if (!isRecord(event)) {
       return null;
     }
+    // A subagent stream is skipped before its `message_start` is read: its id
+    // and model would otherwise replace the top-level request's, so the parent
+    // could key its next delta by a subagent's id.
+    if (message.parent_tool_use_id) {
+      return null;
+    }
     if (event.type === "message_start") {
       const nested = isRecord(event.message) ? event.message : null;
       const id = nested?.id;
@@ -156,9 +178,7 @@ export class ClaudeCacheStatsStreamReader {
         typeof nested?.model === "string" && nested.model.length > 0
           ? nested.model
           : null;
-      return null;
-    }
-    if (message.parent_tool_use_id) {
+      this.messageRequestStartedAt = this.requestStartedAt;
       return null;
     }
     if (event.type !== "message_delta") {
@@ -179,11 +199,13 @@ export class ClaudeCacheStatsStreamReader {
     // The clock is not restarted here: Claude Code re-sends a delta for each
     // content block of one response, so restarting per delta measured the gap
     // between two adjacent blocks (tens of milliseconds) instead of the
-    // request. Only the prompt push and a tool result move the start.
+    // request. Only the prompt push and a tool result move the start, and the
+    // start pinned by this message's `message_start` is what gets measured, so
+    // a tool result delivered before the trailing delta cannot shrink it.
     const requestLatencyMs =
-      this.requestStartedAt === null
+      this.messageRequestStartedAt === null || this.currentMessageId === null
         ? null
-        : Math.max(0, at - this.requestStartedAt);
+        : Math.max(0, at - this.messageRequestStartedAt);
     const tokensPerSecond =
       outputTokens > 0 && requestLatencyMs !== null && requestLatencyMs > 0
         ? outputTokens / (requestLatencyMs / 1_000)
@@ -217,13 +239,16 @@ export class ClaudeCacheStatsStreamReader {
 
 
 /**
- * Reads the turn numbers Claude Code puts on its `result` message. The CLI
- * measures the API time itself, around the whole request including the
- * network round trip and any queueing the gateway adds, so this is the one
- * clock that reflects what the provider dashboard calls a request's duration.
+ * Reads the turn numbers Claude Code puts on its `result` message.
+ *
+ * `duration_api_ms` is the CLI's cost ledger, and the ledger reports its
+ * running total on every result rather than the turn's share: on a session
+ * with two turns of 18.8s and 17.5s the results carried 18784 and 36300. The
+ * caller differences consecutive values to get the turn's own API time, which
+ * covers retries and subagents and matches the CLI's own request spans.
  */
 export function readClaudeCacheStatsTurn(message: SDKMessage): {
-  apiDurationMs: number | null;
+  cumulativeApiDurationMs: number | null;
   outputTokens: number | null;
 } | null {
   if (message.type !== "result") {
@@ -233,11 +258,11 @@ export function readClaudeCacheStatsTurn(message: SDKMessage): {
     duration_api_ms?: unknown;
     usage?: unknown;
   };
-  const apiDurationMs =
+  const cumulativeApiDurationMs =
     typeof result.duration_api_ms === "number" &&
     Number.isFinite(result.duration_api_ms) &&
     result.duration_api_ms >= 0
-      ? result.duration_api_ms
+      ? Math.round(result.duration_api_ms)
       : null;
   const resultUsage = isRecord(result.usage) ? result.usage : null;
   const rawOutputTokens = resultUsage?.output_tokens;
@@ -247,10 +272,10 @@ export function readClaudeCacheStatsTurn(message: SDKMessage): {
     rawOutputTokens > 0
       ? Math.round(rawOutputTokens)
       : null;
-  if (apiDurationMs === null && outputTokens === null) {
+  if (cumulativeApiDurationMs === null && outputTokens === null) {
     return null;
   }
-  return { apiDurationMs, outputTokens };
+  return { cumulativeApiDurationMs, outputTokens };
 }
 
 /** What the refused turn reports; it names the escape hatch. */

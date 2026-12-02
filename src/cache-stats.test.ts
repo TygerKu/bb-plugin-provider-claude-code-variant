@@ -200,7 +200,7 @@ describe("ClaudeCacheStatsTracker turn and speed readings", () => {
     const tracker = new ClaudeCacheStatsTracker(policy());
     const context = { contextUsedTokens: null, contextWindowTokens: null };
     tracker.recordTurn({
-      apiDurationMs: 1_234.6,
+      cumulativeApiDurationMs: 1_234.6,
       outputTokens: 87,
     });
     expect(tracker.snapshot(context)).toMatchObject({
@@ -213,12 +213,79 @@ describe("ClaudeCacheStatsTracker turn and speed readings", () => {
   it("keeps the previous rate and time when a turn reports neither", () => {
     const tracker = new ClaudeCacheStatsTracker(policy());
     const context = { contextUsedTokens: null, contextWindowTokens: null };
-    tracker.recordTurn({ apiDurationMs: 2_000, outputTokens: 100 });
+    tracker.recordTurn({ cumulativeApiDurationMs: 2_000, outputTokens: 100 });
     tracker.recordTurn({});
     expect(tracker.snapshot(context)).toMatchObject({
       lastApiDurationMs: 2_000,
       lastTokensPerSecond: 50,
     });
+  });
+
+  it("differences the session-total API time into each turn's own share", () => {
+    const tracker = new ClaudeCacheStatsTracker(policy());
+    const context = { contextUsedTokens: null, contextWindowTokens: null };
+    expect(
+      tracker.recordTurn({
+        cumulativeApiDurationMs: 18_784,
+        outputTokens: 2_056,
+      }),
+    ).toBe(18_784);
+    // The second turn reports 18784 + its own 17516, not 17516.
+    expect(
+      tracker.recordTurn({
+        cumulativeApiDurationMs: 36_300,
+        outputTokens: 1_747,
+      }),
+    ).toBe(17_516);
+    expect(tracker.snapshot(context)).toMatchObject({
+      lastApiDurationMs: 17_516,
+      lastTokensPerSecond: 99.7,
+    });
+  });
+
+  it("treats a lower total as a new ledger", () => {
+    const tracker = new ClaudeCacheStatsTracker(policy());
+    tracker.recordTurn({ cumulativeApiDurationMs: 90_000, outputTokens: 10 });
+    expect(
+      tracker.recordTurn({ cumulativeApiDurationMs: 4_000, outputTokens: 200 }),
+    ).toBe(4_000);
+    expect(
+      tracker.snapshot({ contextUsedTokens: null, contextWindowTokens: null })
+        .lastApiDurationMs,
+    ).toBe(4_000);
+  });
+
+  it("leaves the last request's readings alone when asked to", () => {
+    const tracker = new ClaudeCacheStatsTracker(policy());
+    const context = { contextUsedTokens: null, contextWindowTokens: null };
+    tracker.recordRequestTiming({
+      messageId: "m_last",
+      latencyMs: 17_561,
+      tokensPerSecond: 99.5,
+      outputTokens: 1_747,
+    });
+    const turnApiDurationMs = tracker.recordTurn(
+      { cumulativeApiDurationMs: 36_300, outputTokens: 1_747 },
+      { applyToLast: false },
+    );
+    expect(turnApiDurationMs).toBe(36_300);
+    expect(tracker.snapshot(context)).toMatchObject({
+      lastApiDurationMs: 17_561,
+      lastRequestLatencyMs: 17_561,
+      lastTokensPerSecond: 99.5,
+    });
+  });
+
+  it("keeps the session total across a restart so the next turn stays a delta", () => {
+    const tracker = new ClaudeCacheStatsTracker(policy());
+    tracker.recordTurn({ cumulativeApiDurationMs: 18_784, outputTokens: 100 });
+    const restored = ClaudeCacheStatsTracker.restore(tracker.toPersisted());
+    expect(
+      restored.recordTurn({
+        cumulativeApiDurationMs: 36_300,
+        outputTokens: 100,
+      }),
+    ).toBe(17_516);
   });
 });
 
@@ -237,6 +304,35 @@ describe("ClaudeCacheStatsTracker lifetime totals", () => {
       startedAt: 1_000,
     });
     expect(tracker.snapshot(context).sessionHitPercent).toBeCloseTo(52.94, 1);
+  });
+
+  it("counts every low hit for the session, though the run resets", () => {
+    const tracker = new ClaudeCacheStatsTracker(
+      policy({ windowSize: 2, minHitPercent: 20 }),
+    );
+    record(tracker, "msg_1", 0, 10_000);
+    record(tracker, "msg_2", 9_000, 1_000);
+    expect(tracker.getConsecutiveLow()).toBe(0);
+    record(tracker, "msg_3", 0, 10_000);
+    // Both low requests stay counted after the good one reset the run, and
+    // after the first low request left the two-sample window.
+    expect(tracker.snapshot(context).totals).toMatchObject({
+      requests: 3,
+      lowHitRequests: 2,
+    });
+    expect(tracker.snapshot(context)).toMatchObject({ consecutiveLow: 1 });
+  });
+
+  it("judges each request against the threshold in force at the time", () => {
+    const tracker = new ClaudeCacheStatsTracker(
+      policy({ minHitPercent: 20 }),
+    );
+    record(tracker, "msg_1", 5_000, 5_000);
+    // 50% is a hit before the change and would be a miss after it; the
+    // session count keeps the verdict the request actually got.
+    tracker.applyPolicy(policy({ minHitPercent: 60 }));
+    record(tracker, "msg_2", 5_000, 5_000);
+    expect(tracker.snapshot(context).totals.lowHitRequests).toBe(1);
   });
 
   it("counts a failed request once, even when it reports twice", () => {

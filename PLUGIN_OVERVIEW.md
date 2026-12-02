@@ -8,7 +8,7 @@ Start a thread, pick Claude Code, and let it work in your repository from bb. Th
 - Claude Code skills and provider-native CLAUDE.md or supported AGENTS.md files
   from your home directory and project.
 - Health, usage, and install status for Claude Code on each host, with an install or update action.
-- A prompt-cache card directly above the composer with the last model, output rate, cache hit rate, API time, average hit rate, and context use, plus lifetime session totals (API requests and success rate, tokens, cache read/written, session cache hit, API and tool time, compactions) that survive restarts, and an option to stop turns after a run of requests that miss the cache.
+- A prompt-cache card directly above the composer with the last model, output rate, cache hit rate, API time, average hit rate, and context use, plus lifetime session totals (API requests and success rate, low-hit requests, tokens, cache read/written, session cache hit, API and tool time, compactions) that survive restarts, and an option to stop turns after a run of requests that miss the cache.
 
 ## Settings
 

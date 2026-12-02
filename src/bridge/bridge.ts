@@ -1752,6 +1752,17 @@ function recordCacheStatsMessage(
   threadId: string,
 ): void {
   const tracker = threadSession.attachment.cacheStats;
+  // Tool bookkeeping is independent of usage reporting. An assistant message
+  // that carries counters still announces its `tool_use` blocks, and Claude
+  // Code forwards one message per content block, so the first forward marks
+  // the tool's real start; later forwards must not push it forward.
+  if (message.type === "assistant") {
+    for (const use of extractToolUses(message)) {
+      if (!threadSession.cacheStatsToolStarts.has(use.id)) {
+        threadSession.cacheStatsToolStarts.set(use.id, Date.now());
+      }
+    }
+  }
   const assistantRead = readClaudeCacheStatsMessage(message);
   if (assistantRead !== null) {
     if (tracker.record(assistantRead.messageId, assistantRead.sample)) {
@@ -1785,15 +1796,19 @@ function recordCacheStatsMessage(
   }
   const turnRead = readClaudeCacheStatsTurn(message);
   if (turnRead !== null) {
-    tracker.recordTurn(turnRead);
+    const sawRequestTiming = threadSession.cacheStatsTurnSawRequestTiming;
+    // The CLI's result carries the session's running API time, not this
+    // turn's: differencing it gives the turn's own share. When the requests
+    // were timed as they streamed, that share must not replace the card's
+    // last-request reading (it would report the whole turn, with or without
+    // its earlier requests, as one request's time).
+    const turnApiDurationMs = tracker.recordTurn(turnRead, {
+      applyToLast: !sawRequestTiming,
+    });
     if (!threadSession.cacheStatsTurnFinished) {
       // The CLI's turn figure is only added when no request reported its own
       // time; otherwise it would count the same wait twice.
-      tracker.finishTurn(
-        threadSession.cacheStatsTurnSawRequestTiming
-          ? null
-          : turnRead.apiDurationMs,
-      );
+      tracker.finishTurn(sawRequestTiming ? null : turnApiDurationMs);
       threadSession.cacheStatsTurnFinished = true;
     }
     publishCacheStats(threadSession, threadId);
@@ -1804,30 +1819,29 @@ function recordCacheStatsMessage(
     publishCacheStats(threadSession, threadId);
     return;
   }
-  // Tool time: a tool call starts with its assistant `tool_use` block and ends
-  // when the matching `tool_result` arrives, both of which the CLI reports.
   if (message.type === "assistant") {
-    for (const use of extractToolUses(message)) {
-      threadSession.cacheStatsToolStarts.set(use.id, Date.now());
-    }
     return;
   }
+  // Tool time: a tool call starts with its assistant `tool_use` block and ends
+  // when the matching `tool_result` arrives, both of which the CLI reports.
   if (message.type === "user") {
-    let recorded = false;
+    let sawResult = false;
     for (const result of extractToolResults(message)) {
+      sawResult = true;
       const startedAt = threadSession.cacheStatsToolStarts.get(result.toolUseId);
       if (startedAt === undefined) {
         continue;
       }
       threadSession.cacheStatsToolStarts.delete(result.toolUseId);
       tracker.recordToolDuration(Date.now() - startedAt);
-      recorded = true;
     }
-    if (recorded) {
-      // The next request starts once Claude Code receives this result.
-      threadSession.cacheStatsStream.noteRequestStart();
-    }
-    if (recorded) {
+    if (sawResult) {
+      // The next request starts once Claude Code receives this result. A
+      // subagent's result belongs to its own agent and must not move the
+      // top-level request clock.
+      if (!message.parent_tool_use_id) {
+        threadSession.cacheStatsStream.noteRequestStart();
+      }
       publishCacheStats(threadSession, threadId);
     }
   }
