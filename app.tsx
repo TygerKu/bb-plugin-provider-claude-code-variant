@@ -108,13 +108,91 @@ function formatSpeed(tokensPerSecond: number | null): string {
   return tokensPerSecond === null ? "–" : `${tokensPerSecond.toFixed(1)} T/s`;
 }
 
-function contextRatio(state: ClaudeCacheStatsState): string {
+/**
+ * Prompt tokens at which the context fill stops reading as comfortable and
+ * starts warning: at or above it the used amount and the share turn orange.
+ */
+const CONTEXT_WARN_TOKENS = 272_000;
+
+/**
+ * Share of the window at which the warning turns into a fill gauge: from here
+ * to a full window the colour ramps from orange towards `--bbcc-critical`, so
+ * the last quarter of the context reads as progressively more urgent instead
+ * of a single flat alarm.
+ */
+const CONTEXT_DANGER_RATIO = 0.75;
+
+/**
+ * The fill colour for the used amount and its share: green while the prompt is
+ * small, orange once it passes either warning line, and — past
+ * `CONTEXT_DANGER_RATIO` of the window — a blend that moves from that orange
+ * towards the dark red as the window fills up.
+ */
+function contextFillColor(state: ClaudeCacheStatsState): string {
+  const used = state.contextUsedTokens;
+  if (used === null) {
+    return "var(--muted-foreground)";
+  }
+  const window = state.contextWindowTokens;
+  const ratio = window === null || window === 0 ? null : used / window;
+  const warns =
+    used >= CONTEXT_WARN_TOKENS ||
+    (ratio !== null && ratio >= CONTEXT_DANGER_RATIO);
+  if (!warns) {
+    return "var(--bbcc-hit)";
+  }
+  if (ratio === null) {
+    return "var(--bbcc-miss)";
+  }
+  const progress = Math.min(
+    1,
+    Math.max(0, (ratio - CONTEXT_DANGER_RATIO) / (1 - CONTEXT_DANGER_RATIO)),
+  );
+  if (progress <= 0) {
+    return "var(--bbcc-miss)";
+  }
+  if (progress >= 1) {
+    return "var(--bbcc-critical)";
+  }
+  // Blending in CSS keeps the light and dark endpoints in `app.css` instead
+  // of hard-coding both palettes here.
+  return `color-mix(in oklab, var(--bbcc-miss) ${Math.round(
+    (1 - progress) * 100,
+  )}%, var(--bbcc-critical))`;
+}
+
+/**
+ * The header's context reading, e.g. "ctx 51k/889k 6%", with each part in its
+ * own colour so the eye can tell them apart: the label in brown, the fill and
+ * its share in `contextFillColor`, and the window muted like a unit.
+ */
+function ContextStat({ state }: { state: ClaudeCacheStatsState }) {
   const used = state.contextUsedTokens;
   const window = state.contextWindowTokens;
-  if (used === null || window === null) {
-    return "–";
-  }
-  return `${Math.round((used / window) * 100)}%`;
+  const percent =
+    used === null || window === null
+      ? null
+      : Math.round((used / window) * 100);
+  const fillColor = contextFillColor(state);
+  return (
+    <span
+      className="shrink-0 tabular-nums"
+      title="Context window use"
+    >
+      <span className="text-[var(--bbcc-context-label)]">ctx </span>
+      <span className="font-medium" style={{ color: fillColor }}>
+        {used === null ? "?" : formatTokens(used)}
+      </span>
+      {window === null ? null : (
+        <span className="text-muted-foreground">
+          {`/${formatTokens(window)}`}
+        </span>
+      )}
+      {percent === null ? null : (
+        <span style={{ color: fillColor }}>{` ${percent}%`}</span>
+      )}
+    </span>
+  );
 }
 
 /**
@@ -194,9 +272,7 @@ function CacheStatsHeader({
           : `avg ${formatPercent(state.averageHitPercent)}`}
       </Stat>
       <Separator />
-      <Stat color="var(--bbcc-context)" title="Context window use">
-        {`ctx ${contextRatio(state)}`}
-      </Stat>
+      <ContextStat state={state} />
       {state.stopped ? (
         <>
           <Separator />
