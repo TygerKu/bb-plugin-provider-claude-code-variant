@@ -1,7 +1,21 @@
 import { registerUsageSource } from "./src/usage-source.js";
 import type { BbPluginApi } from "@get-bb/plugin-sdk";
 import { CLAUDE_NATIVE_ROOTS_DECLARATION } from "./src/native-roots.js";
+import { claudeCacheStatsStateSchema } from "./src/cache-stats.js";
 import { z } from "zod";
+
+/** Keeps a hand-typed numeric setting usable instead of failing the schema. */
+function clampSetting(
+  value: unknown,
+  fallback: number,
+  min: number,
+  max: number,
+): number {
+  const parsed = Number(value);
+  return Number.isFinite(parsed)
+    ? Math.min(Math.max(parsed, min), max)
+    : fallback;
+}
 
 export default function plugin(bb: BbPluginApi) {
   registerUsageSource(bb);
@@ -103,6 +117,37 @@ export default function plugin(bb: BbPluginApi) {
       experimental_schema: z.number().int().min(0).max(1_000),
       default: 0,
     },
+    cacheStatsBanner: {
+      type: "boolean",
+      label: "Prompt cache banner",
+      description:
+        "Show the prompt-cache hit rate, context size and context use above each thread's composer.",
+      default: true,
+    },
+    cacheStatsWindowSize: {
+      type: "number",
+      label: "Cache hit average window",
+      description:
+        "How many recent requests the banner's average hit rate covers.",
+      experimental_schema: z.number().int().min(1).max(200),
+      default: 20,
+    },
+    cacheHitStopBelowPercent: {
+      type: "number",
+      label: "Stop below cache hit percent",
+      description:
+        "A request counts as a low cache hit when the share of its prompt read from the cache is below this percent.",
+      experimental_schema: z.number().min(0).max(100),
+      default: 20,
+    },
+    cacheHitStopAfterRequests: {
+      type: "number",
+      label: "Stop after consecutive low cache hits",
+      description:
+        "Stop later turns in a thread after this many consecutive low-hit requests, so a gateway that stops caching cannot burn the quota. 0 never stops.",
+      experimental_schema: z.number().int().min(0).max(1_000),
+      default: 0,
+    },
   });
 
   bb.providers.register({
@@ -119,6 +164,9 @@ export default function plugin(bb: BbPluginApi) {
       iconTint: { light: "#D97757", dark: "#D97757" },
     },
     ...CLAUDE_NATIVE_ROOTS_DECLARATION,
+    extensionKinds: {
+      "cache-stats": { state: claudeCacheStatsStateSchema },
+    },
     maintenance: { health: true, usage: true, installation: true },
     capabilities: {
       supportsServiceTier: true,
@@ -180,6 +228,20 @@ export default function plugin(bb: BbPluginApi) {
           retryMs:
             Number(context.settings.contextUsageRetryMinutes ?? 10) * 60_000,
           maxAttempts: Number(context.settings.contextUsageMaxAttempts ?? 0),
+        },
+        cacheStatsPolicy: {
+          windowSize: Math.round(
+            clampSetting(context.settings.cacheStatsWindowSize, 20, 1, 200),
+          ),
+          minHitPercent: clampSetting(
+            context.settings.cacheHitStopBelowPercent,
+            20,
+            0,
+            100,
+          ),
+          consecutiveRequests: Math.round(
+            clampSetting(context.settings.cacheHitStopAfterRequests, 0, 0, 1_000),
+          ),
         },
         ...(context.promptMode === "plan"
           ? { claudeCodePermissionMode: "plan" }

@@ -34,6 +34,25 @@ import {
   type BridgeToolCallRequest,
   experimental_defineProviderBridge,
 } from "@get-bb/plugin-sdk/provider-bridge";
+import {
+  CLAUDE_CACHE_STATS_STATE_KIND,
+  ClaudeCacheStatsTracker,
+  type ClaudeCacheStatsPolicy,
+  type ClaudeCacheStatsState,
+} from "../cache-stats.js";
+import {
+  ClaudeCacheStatsStreamReader,
+  describeClaudeCacheStatsStop,
+  isClaudeCacheStatsFailure,
+  readClaudeCacheStatsMessage,
+  readClaudeCacheStatsRequestId,
+  readClaudeCacheStatsTurn,
+} from "./cache-stats.js";
+import {
+  ClaudeCacheStatsSaver,
+  loadClaudeCacheStats,
+} from "./cache-stats-store.js";
+import { extractToolResults, extractToolUses } from "../sdk-extraction.js";
 import { randomUUID } from "node:crypto";
 import { join as joinPath, resolve as resolvePath } from "node:path";
 import { isDeepStrictEqual } from "node:util";
@@ -255,6 +274,13 @@ interface ClaudeSessionRestart {
 }
 
 interface ThreadSession {
+  cacheStatsStream: ClaudeCacheStatsStreamReader;
+  /** Tool calls whose start time is known and whose result has not arrived. */
+  cacheStatsToolStarts: Map<string, number>;
+  /** Set once this turn's numbers reached the tracker, so `done` adds nothing. */
+  cacheStatsTurnFinished: boolean;
+  /** Whether the turn reported per-request times, which already cover its wait. */
+  cacheStatsTurnSawRequestTiming: boolean;
   commandListGeneration: number;
   contextUsageCollector: ClaudeContextUsageCollector;
   session: SdkSession;
@@ -277,10 +303,15 @@ interface ThreadSession {
 }
 
 interface ThreadAttachment {
+  cacheStats: ClaudeCacheStatsTracker;
+  cacheStatsSaver: ClaudeCacheStatsSaver;
+  /** Whether a saved file existed, so a resume can replace stale state. */
+  cacheStatsRestored: boolean;
   envSignature: string;
   sessionConstructionConfig: SessionConstructionConfig;
   sessionOptions: SdkSessionOptions;
   closing: boolean;
+  publishedCacheStats: string | null;
   publishedSessionOptions: string | null;
   residentSession: ThreadSession | null;
   permissionEscalation: PermissionEscalation | null;
@@ -326,6 +357,7 @@ interface SessionConstructionConfig {
 }
 
 interface ClaudeLiveSessionSettings {
+  cacheStatsPolicy: ClaudeCacheStatsPolicy;
   commandDescriptionsEnabled: boolean;
   fullAccessApprovalsEnabled: boolean;
   autoApprovePlans: boolean;
@@ -400,6 +432,8 @@ function nextInteractiveRequestId(): string {
 let configuredSkillRoots: { id: string; path: string }[] | null = null;
 let skillPluginsRoot: string | null = null;
 let bridgeTempDir: string | null = null;
+/** Persistent per-plugin directory bb gives the bridge; totals live here. */
+let bridgeDataDir: string | null = null;
 
 function assembleSkillPlugins(
   roots: readonly { id: string; path: string }[],
@@ -698,6 +732,7 @@ async function closeThreadSession(args: {
       }
     })
     .finally(() => {
+      attachment.cacheStatsSaver.flush();
       if (threadAttachments.get(args.threadId) === attachment) {
         threadAttachments.delete(args.threadId);
       }
@@ -870,6 +905,14 @@ async function applyLiveSessionSettings(
   threadSession.translator.configureCommandDescriptions(
     next.commandDescriptionsEnabled,
   );
+  if (
+    !isDeepStrictEqual(
+      current.cacheStatsPolicy,
+      next.cacheStatsPolicy,
+    )
+  ) {
+    threadSession.attachment.cacheStats.applyPolicy(next.cacheStatsPolicy);
+  }
   threadSession.attachment.liveSettings = next;
 }
 
@@ -1105,6 +1148,7 @@ function toInitialLiveSessionSettings(
   params: SessionConstructionParams,
 ): ClaudeLiveSessionSettings {
   return {
+    cacheStatsPolicy: params.cacheStatsPolicy,
     commandDescriptionsEnabled: params.commandDescriptionsEnabled ?? false,
     fullAccessApprovalsEnabled: params.fullAccessApprovalsEnabled,
     autoApprovePlans: params.autoApprovePlans,
@@ -1129,6 +1173,7 @@ function withTurnLiveSessionSettings(
   const model = params.model ?? current.model;
   const reasoningLevel = params.reasoningLevel ?? current.reasoningLevel;
   return {
+    cacheStatsPolicy: params.cacheStatsPolicy ?? current.cacheStatsPolicy,
     commandDescriptionsEnabled:
       params.commandDescriptionsEnabled ?? current.commandDescriptionsEnabled,
     fullAccessApprovalsEnabled:
@@ -1169,13 +1214,24 @@ function seedModelContextWindowHint(
 function createThreadAttachment(
   args: CreateThreadAttachmentArgs,
 ): ThreadAttachment {
+  const threadId = args.threadIdRef.current;
+  const savedCacheStats = loadClaudeCacheStats(bridgeDataDir, threadId);
   const attachment: ThreadAttachment = {
+    cacheStats: savedCacheStats
+      ? ClaudeCacheStatsTracker.restore(
+          savedCacheStats,
+          args.liveSettings.cacheStatsPolicy,
+        )
+      : new ClaudeCacheStatsTracker(args.liveSettings.cacheStatsPolicy),
+    cacheStatsSaver: new ClaudeCacheStatsSaver(bridgeDataDir, threadId),
+    cacheStatsRestored: savedCacheStats !== null,
     envSignature: environmentSignature(
       readConfigEnvOverrides(args.sessionConstructionConfig.config),
     ),
     sessionConstructionConfig: args.sessionConstructionConfig,
     sessionOptions: args.sessionOptions,
     closing: false,
+    publishedCacheStats: null,
     publishedSessionOptions: null,
     residentSession: null,
     permissionEscalation: args.permissionEscalation,
@@ -1222,6 +1278,10 @@ function createThreadSession(attachment: ThreadAttachment): ThreadSession {
     })),
   );
   const threadSession: ThreadSession = {
+    cacheStatsStream: new ClaudeCacheStatsStreamReader(),
+    cacheStatsToolStarts: new Map(),
+    cacheStatsTurnFinished: false,
+    cacheStatsTurnSawRequestTiming: false,
     commandListGeneration: 0,
     contextUsageCollector: new ClaudeContextUsageCollector(),
     session,
@@ -1632,6 +1692,147 @@ function publishSessionOptions(
   ]);
 }
 
+/**
+ * Pushes the thread's prompt-cache aggregate to the composer banner. The
+ * tracker keeps the window, so the host only ever stores the latest snapshot.
+ */
+function publishCacheStats(
+  threadSession: ThreadSession,
+  threadId: string,
+): void {
+  if (threadSession.closing) {
+    return;
+  }
+  const context = threadSession.translator.getClaudeContextSnapshot(threadId);
+  const payload: ClaudeCacheStatsState = threadSession.attachment.cacheStats.snapshot(
+    {
+      contextUsedTokens: context.usedTokens,
+      contextWindowTokens: context.contextWindowTokens,
+    },
+  );
+  // The totals outlive this process, so every state change is saved even when
+  // there is nothing to draw yet: a compaction or a tool run on a thread with
+  // no measured request still has to survive a restart.
+  threadSession.attachment.cacheStatsSaver.schedule(
+    threadSession.attachment.cacheStats.toPersisted(),
+  );
+  // Nothing measured yet: the banner stays away rather than drawing an
+  // empty card for a gateway that reports no cache counters at all.
+  if (!hasCacheStatsContent(payload)) {
+    return;
+  }
+  const serialized = JSON.stringify(payload);
+  if (threadSession.attachment.publishedCacheStats === serialized) {
+    return;
+  }
+  threadSession.attachment.publishedCacheStats = serialized;
+  sendThreadDeltas(threadId, [
+    {
+      kind: "extension.state",
+      extensionKind: CLAUDE_CACHE_STATS_STATE_KIND,
+      payload,
+    },
+  ]);
+}
+
+/**
+ * Whether a snapshot carries anything worth drawing. Tool time and turn counts
+ * alone do not: a gateway that reports no cache counters would otherwise show a
+ * card of dashes on every thread. A compaction does, because it is the one
+ * event this plugin can observe on a thread that never reported usage.
+ */
+function hasCacheStatsContent(payload: ClaudeCacheStatsState): boolean {
+  return payload.totals.requests > 0 || payload.totals.compactions > 0;
+}
+
+/** Records the request Claude Code just reported, when it reported counters. */
+function recordCacheStatsMessage(
+  threadSession: ThreadSession,
+  message: SDKMessage,
+  threadId: string,
+): void {
+  const tracker = threadSession.attachment.cacheStats;
+  const assistantRead = readClaudeCacheStatsMessage(message);
+  if (assistantRead !== null) {
+    if (tracker.record(assistantRead.messageId, assistantRead.sample)) {
+      publishCacheStats(threadSession, threadId);
+    }
+    return;
+  }
+  const streamRead = threadSession.cacheStatsStream.read(message);
+  if (streamRead !== null) {
+    let changed = false;
+    if (streamRead.sample !== null && streamRead.messageId !== null) {
+      changed =
+        tracker.record(streamRead.messageId, streamRead.sample) || changed;
+    }
+    // Each request reports its own span as it closes, so the card keeps moving
+    // through a long turn and never shows the turn's growing total.
+    if (streamRead.requestLatencyMs !== null) {
+      tracker.recordRequestTiming({
+        messageId: streamRead.messageId,
+        latencyMs: streamRead.requestLatencyMs,
+        tokensPerSecond: streamRead.tokensPerSecond,
+        outputTokens: streamRead.outputTokens,
+      });
+      threadSession.cacheStatsTurnSawRequestTiming = true;
+      changed = true;
+    }
+    if (changed) {
+      publishCacheStats(threadSession, threadId);
+    }
+    return;
+  }
+  const turnRead = readClaudeCacheStatsTurn(message);
+  if (turnRead !== null) {
+    tracker.recordTurn(turnRead);
+    if (!threadSession.cacheStatsTurnFinished) {
+      // The CLI's turn figure is only added when no request reported its own
+      // time; otherwise it would count the same wait twice.
+      tracker.finishTurn(
+        threadSession.cacheStatsTurnSawRequestTiming
+          ? null
+          : turnRead.apiDurationMs,
+      );
+      threadSession.cacheStatsTurnFinished = true;
+    }
+    publishCacheStats(threadSession, threadId);
+    return;
+  }
+  if (message.type === "system" && message.subtype === "compact_boundary") {
+    tracker.recordCompaction();
+    publishCacheStats(threadSession, threadId);
+    return;
+  }
+  // Tool time: a tool call starts with its assistant `tool_use` block and ends
+  // when the matching `tool_result` arrives, both of which the CLI reports.
+  if (message.type === "assistant") {
+    for (const use of extractToolUses(message)) {
+      threadSession.cacheStatsToolStarts.set(use.id, Date.now());
+    }
+    return;
+  }
+  if (message.type === "user") {
+    let recorded = false;
+    for (const result of extractToolResults(message)) {
+      const startedAt = threadSession.cacheStatsToolStarts.get(result.toolUseId);
+      if (startedAt === undefined) {
+        continue;
+      }
+      threadSession.cacheStatsToolStarts.delete(result.toolUseId);
+      tracker.recordToolDuration(Date.now() - startedAt);
+      recorded = true;
+    }
+    if (recorded) {
+      // The next request starts once Claude Code receives this result.
+      threadSession.cacheStatsStream.noteRequestStart();
+    }
+    if (recorded) {
+      publishCacheStats(threadSession, threadId);
+    }
+  }
+}
+
 function publishProviderCommands(
   threadSession: ThreadSession,
   commands: unknown,
@@ -1715,6 +1916,15 @@ function createOnSdkMessage(
       threadId: args.threadIdRef.current,
       message,
     });
+    recordCacheStatsMessage(threadSession, message, args.threadIdRef.current);
+    if (isClaudeCacheStatsFailure(message)) {
+      const requestId =
+        readClaudeCacheStatsRequestId(message) ??
+        `failed-${args.threadIdRef.current}-${Date.now()}`;
+      if (threadSession.attachment.cacheStats.recordFailure(requestId)) {
+        publishCacheStats(threadSession, args.threadIdRef.current);
+      }
+    }
     if (message.type === "system" && message.subtype === "init") {
       publishSessionOptions(
         threadSession.attachment,
@@ -1783,6 +1993,9 @@ function createOnSdkMessage(
           },
         });
       }
+      // The window size usually arrives with the result; refresh the banner's
+      // context numbers even when this turn recorded no new request sample.
+      publishCacheStats(threadSession, args.threadIdRef.current);
     }
     const recoveryKind = getAssistantMessageRecoveryKind(message);
     if (recoveryKind !== null) {
@@ -2528,6 +2741,17 @@ function attachThreadSession(
 
   sendThreadIdentity(params.threadId, providerThreadId);
   sendSessionReset(params.threadId);
+  // A resumed thread republishes the totals it loaded from disk, so the card
+  // shows the conversation's history before its first new request.
+  const restoredSession = attachment.residentSession;
+  if (restoredSession !== null) {
+    if (attachment.cacheStatsRestored) {
+      // Replace whatever an older build published, even when the saved file
+      // held nothing, so stale numbers cannot linger in the timeline.
+      restoredSession.attachment.publishedCacheStats = null;
+    }
+    publishCacheStats(restoredSession, params.threadId);
+  }
   sendResult(id, { providerThreadId, sessionRestorable: true });
 }
 
@@ -2735,6 +2959,18 @@ async function runTurnInput(
       params.threadId,
       nextLiveSettings,
     );
+    const cacheStats = threadSession.attachment.cacheStats;
+    if (cacheStats.shouldStopTurn()) {
+      sendError(
+        id,
+        -32000,
+        describeClaudeCacheStatsStop({
+          consecutiveLow: cacheStats.getConsecutiveLow(),
+          minHitPercent: cacheStats.getPolicy().minHitPercent,
+        }),
+      );
+      return;
+    }
     await enterPlanModeIfRequested(threadSession, params);
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
@@ -2748,6 +2984,10 @@ async function runTurnInput(
   );
 
   try {
+    threadSession.cacheStatsStream.noteRequestStart();
+    threadSession.cacheStatsTurnFinished = false;
+    threadSession.cacheStatsTurnSawRequestTiming = false;
+    threadSession.cacheStatsToolStarts.clear();
     const promptId = await pushPromptInput(
       threadSession,
       promptText,
@@ -3039,6 +3279,7 @@ export const experimental_providerBridge = experimental_defineProviderBridge({
   handleLine,
   start: (context) => {
     bridgeTempDir = context.tempDir;
+    bridgeDataDir = context.dataDir;
   },
   onSigterm: () => {
     shutdownGracefully(

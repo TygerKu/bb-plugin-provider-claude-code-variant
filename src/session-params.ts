@@ -15,6 +15,11 @@ import {
   type ClaudePermissionMode,
 } from "./interactive-contract.js";
 import type { ClaudeContextUsagePolicy } from "./bridge/context-usage-probe.js";
+import {
+  DEFAULT_CLAUDE_CACHE_STATS_POLICY,
+  claudeCacheStatsPolicySchema,
+  type ClaudeCacheStatsPolicy,
+} from "./cache-stats.js";
 
 interface AdditionalWorkspaceWriteRootsParams {
   additionalWorkspaceWriteRoots: string[];
@@ -82,6 +87,7 @@ export type ClaudeSessionExecutionOptions = RuntimePermissionPolicy & {
   fullAccessApprovalsEnabled: boolean;
   commandDescriptionsEnabled: boolean;
   contextUsagePolicy?: ClaudeContextUsagePolicy | undefined;
+  cacheStatsPolicy?: ClaudeCacheStatsPolicy | undefined;
   autoApprovePlans: boolean;
   autoApprovePlansThreadScoped: boolean;
   memoryEnabled?: boolean | undefined;
@@ -156,6 +162,8 @@ function buildInternalSessionParams(
     commandDescriptionsEnabled: args.options.commandDescriptionsEnabled,
     contextUsagePolicy:
       args.options.contextUsagePolicy ?? DEFAULT_CLAUDE_CONTEXT_USAGE_POLICY,
+    cacheStatsPolicy:
+      args.options.cacheStatsPolicy ?? DEFAULT_CLAUDE_CACHE_STATS_POLICY,
     autoApprovePlans: args.options.autoApprovePlans,
     autoApprovePlansThreadScoped: args.options.autoApprovePlansThreadScoped,
     memoryEnabled: args.options.memoryEnabled,
@@ -181,6 +189,7 @@ const claudeProviderOptionsSchema = z
         maxAttempts: z.number(),
       })
       .optional(),
+    cacheStatsPolicy: claudeCacheStatsPolicySchema.optional(),
     autoApprovePlans: z.boolean().optional(),
     memoryEnabled: z.boolean().optional(),
     providerSubagentsEnabled: z.boolean().optional(),
@@ -251,6 +260,8 @@ export function buildClaudeSessionParams(
       contextUsagePolicy:
         providerOptions.contextUsagePolicy ??
         DEFAULT_CLAUDE_CONTEXT_USAGE_POLICY,
+      cacheStatsPolicy:
+        providerOptions.cacheStatsPolicy ?? DEFAULT_CLAUDE_CACHE_STATS_POLICY,
       autoApprovePlans: resolveAutoApprovePlans({
         globalDefault: providerOptions.autoApprovePlans,
         sessionOptions: args.options.sessionOptions,
@@ -317,6 +328,7 @@ export function buildClaudeTurnParams(
     fullAccessApprovalsEnabled: providerOptions.fullAccessApprovalsEnabled,
     commandDescriptionsEnabled: providerOptions.commandDescriptionsEnabled,
     contextUsagePolicy: providerOptions.contextUsagePolicy,
+    cacheStatsPolicy: providerOptions.cacheStatsPolicy,
     autoApprovePlans: resolveAutoApprovePlans({
       globalDefault: providerOptions.autoApprovePlans,
       sessionOptions: args.options.sessionOptions,

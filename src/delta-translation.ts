@@ -1486,6 +1486,18 @@ export function createClaudeDeltaTranslator(
     return statesByThreadId.get(threadId)?.mirror.turnOpen === true;
   }
 
+  /** The latest request context size and window the provider reported. */
+  function getClaudeContextSnapshot(threadId: string): {
+    usedTokens: number | null;
+    contextWindowTokens: number | null;
+  } {
+    const state = statesByThreadId.get(threadId);
+    return {
+      usedTokens: state?.latestRequestContextTokens ?? null,
+      contextWindowTokens: state?.selectedModelContextWindow ?? null,
+    };
+  }
+
   function setClaudeModelContextWindowHint(
     threadId: string,
     model: string,
@@ -1521,6 +1533,7 @@ export function createClaudeDeltaTranslator(
     configureCommandDescriptions: (enabled: boolean) => {
       commandDescriptionsEnabled = enabled;
     },
+    getClaudeContextSnapshot,
     hasOpenTurn,
     setClaudeModelContextWindowHint,
     setClaudeReportedContextWindow,

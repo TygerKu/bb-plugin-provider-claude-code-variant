@@ -1180,6 +1180,264 @@ describe("bridge", () => {
     }
   });
 
+  it("publishes prompt-cache statistics and stops later turns after a low-hit run", async () => {
+    const bridge = createBridgeJsonRpcTestHarness(handleLine);
+    const queries: ControlledClaudeQuery[] = [];
+    queryMock.mockImplementation(() => {
+      const query = createControlledClaudeQuery();
+      queries.push(query);
+      return query;
+    });
+    const threadId = "thread-cache-stats";
+    const cacheStates = () =>
+      assembleCapturedThreadEvents(
+        bridge.messages,
+        "claude-code-variant",
+      ).flatMap((event) =>
+        event.type === "thread/extensionState/updated" &&
+        event.kind === "provider-claude-code-variant/cache-stats"
+          ? [event.payload]
+          : [],
+      );
+    const assistantMessage = (args: {
+      id: string;
+      parentToolUseId?: string | null;
+      input: number;
+      read: number;
+      write: number;
+    }) =>
+      ({
+        type: "assistant",
+        message: {
+          id: args.id,
+          type: "message",
+          role: "assistant",
+          model: "claude-sonnet-5",
+          content: [{ type: "text", text: "hi", citations: null }],
+          container: null,
+          context_management: null,
+          stop_details: null,
+          stop_reason: "end_turn",
+          stop_sequence: null,
+          usage: {
+            ...createResultUsage(),
+            input_tokens: args.input,
+            cache_read_input_tokens: args.read,
+            cache_creation_input_tokens: args.write,
+            output_tokens: 12,
+          },
+        },
+        parent_tool_use_id: args.parentToolUseId ?? null,
+        uuid: `00000000-0000-4000-8000-${args.id}`,
+        session_id: "session-1",
+      }) satisfies SDKMessage;
+    try {
+      bridge.sendRequest(1, "thread/start", {
+        threadId,
+        cwd: "/tmp/worktree",
+        instructionMode: "append",
+        options: {
+          permissionMode: "accept-edits",
+          permissionScope: "workspace",
+          approvalReviewer: "user",
+          permissionEscalation: "ask",
+          instructions: "test",
+          providerOptions: {
+            workflowsEnabled: false,
+            cacheStatsPolicy: {
+              windowSize: 5,
+              minHitPercent: 20,
+              consecutiveRequests: 2,
+            },
+          },
+        },
+      });
+      await bridge.waitForResponse(1);
+      bridge.sendRequest(
+        2,
+        "turn/start",
+        canonicalTurnParams({
+          threadId,
+          providerThreadId: threadId,
+          input: [{ type: "text", text: "hello" }],
+        }),
+      );
+      await readNextPrompt(getLatestQueryCall());
+      await bridge.waitForResponse(2);
+
+      queries[0].emit(assistantMessage({ id: "msg_1", input: 1_000, read: 9_000, write: 0 }));
+      // Claude Code forwards the same message again; it must count once.
+      queries[0].emit(assistantMessage({ id: "msg_1", input: 1_000, read: 9_000, write: 0 }));
+      // A subagent request always starts cold and is not the thread's prompt.
+      queries[0].emit(
+        assistantMessage({
+          id: "msg_subagent",
+          parentToolUseId: "toolu_01",
+          input: 2,
+          read: 0,
+          write: 11_000,
+        }),
+      );
+      await vi.waitFor(() =>
+        expect(cacheStates().at(-1)).toMatchObject({
+          requests: 1,
+          averageHitPercent: 90,
+          consecutiveLow: 0,
+          stopped: false,
+        }),
+      );
+
+      queries[0].emit(assistantMessage({ id: "msg_2", input: 30_000, read: 0, write: 0 }));
+      queries[0].emit(assistantMessage({ id: "msg_3", input: 31_000, read: 0, write: 0 }));
+      await vi.waitFor(() =>
+        expect(cacheStates().at(-1)).toMatchObject({
+          requests: 3,
+          consecutiveLow: 2,
+          minHitPercent: 20,
+          consecutiveRequests: 2,
+          stopped: true,
+        }),
+      );
+
+      bridge.sendRequest(
+        3,
+        "turn/start",
+        canonicalTurnParams({
+          threadId,
+          providerThreadId: threadId,
+          input: [{ type: "text", text: "again" }],
+        }),
+      );
+      const refused = await bridge.waitForResponse(3);
+      expect(refused.error?.message).toContain("missing the prompt cache");
+      expect(refused.error?.message).toContain("2 requests in a row");
+    } finally {
+      await stopBridgeThread({ bridge, queries, threadId });
+      bridge.restore();
+    }
+  });
+
+  it("reads cache counters from streamed deltas when the gateway zeroes assistant usage", async () => {
+    const bridge = createBridgeJsonRpcTestHarness(handleLine);
+    const queries: ControlledClaudeQuery[] = [];
+    queryMock.mockImplementation(() => {
+      const query = createControlledClaudeQuery();
+      queries.push(query);
+      return query;
+    });
+    const threadId = "thread-cache-stats-stream";
+    const cacheStates = () =>
+      assembleCapturedThreadEvents(
+        bridge.messages,
+        "claude-code-variant",
+      ).flatMap((event) =>
+        event.type === "thread/extensionState/updated" &&
+        event.kind === "provider-claude-code-variant/cache-stats"
+          ? [event.payload]
+          : [],
+      );
+    const streamEvent = (event: Record<string, unknown>): SDKMessage =>
+      ({
+        type: "stream_event",
+        event,
+        parent_tool_use_id: null,
+        uuid: "00000000-0000-4000-8000-000000000001",
+        session_id: "session-1",
+      }) as unknown as SDKMessage;
+    try {
+      bridge.sendRequest(1, "thread/start", {
+        threadId,
+        cwd: "/tmp/worktree",
+        instructionMode: "append",
+        options: {
+          permissionMode: "accept-edits",
+          permissionScope: "workspace",
+          approvalReviewer: "user",
+          permissionEscalation: "ask",
+          instructions: "test",
+          providerOptions: {
+            workflowsEnabled: false,
+            cacheStatsPolicy: {
+              windowSize: 5,
+              minHitPercent: 20,
+              consecutiveRequests: 0,
+            },
+          },
+        },
+      });
+      await bridge.waitForResponse(1);
+      bridge.sendRequest(
+        2,
+        "turn/start",
+        canonicalTurnParams({
+          threadId,
+          providerThreadId: threadId,
+          input: [{ type: "text", text: "hello" }],
+        }),
+      );
+      await readNextPrompt(getLatestQueryCall());
+      await bridge.waitForResponse(2);
+
+      queries[0].emit(
+        streamEvent({
+          type: "message_start",
+          message: { id: "msg_stream_1", usage: { input_tokens: 0 } },
+        }),
+      );
+      queries[0].emit(
+        streamEvent({
+          type: "message_delta",
+          delta: { stop_reason: "end_turn" },
+          usage: {
+            input_tokens: 43_846,
+            cache_read_input_tokens: 640,
+            cache_creation_input_tokens: 0,
+            output_tokens: 66,
+          },
+        }),
+      );
+      await vi.waitFor(() =>
+        expect(cacheStates().at(-1)).toMatchObject({
+          requests: 1,
+          consecutiveLow: 1,
+          last: { promptTokens: 44_486, hitPercent: 1.44 },
+        }),
+      );
+
+      // The same request's buffered message reports zeroed usage; it must not
+      // add a second sample.
+      queries[0].emit({
+        type: "assistant",
+        message: {
+          id: "msg_stream_1",
+          type: "message",
+          role: "assistant",
+          model: "claude-sonnet-5",
+          content: [{ type: "text", text: "hi", citations: null }],
+          container: null,
+          context_management: null,
+          stop_details: null,
+          stop_reason: "end_turn",
+          stop_sequence: null,
+          usage: {
+            ...createResultUsage(),
+            input_tokens: 0,
+            cache_read_input_tokens: 0,
+            cache_creation_input_tokens: 0,
+          },
+        },
+        parent_tool_use_id: null,
+        uuid: "00000000-0000-4000-8000-0000000000aa",
+        session_id: "session-1",
+      } satisfies SDKMessage);
+      await bridge.flushWork();
+      expect(cacheStates().at(-1)).toMatchObject({ requests: 1 });
+    } finally {
+      await stopBridgeThread({ bridge, queries, threadId });
+      bridge.restore();
+    }
+  });
+
   it("lists a folder's commands from Claude Code without sending a prompt", async () => {
     const bridge = createBridgeJsonRpcTestHarness(handleLine);
     const close = vi.fn();

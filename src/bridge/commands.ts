@@ -21,6 +21,10 @@ import {
   providerInstallationStatusParamsSchema,
 } from "@get-bb/plugin-sdk/provider-bridge";
 import { z } from "zod";
+import {
+  DEFAULT_CLAUDE_CACHE_STATS_POLICY,
+  claudeCacheStatsPolicySchema,
+} from "../cache-stats.js";
 import { claudePermissionModeSchema } from "../interactive-contract.js";
 
 const bridgeInstructionModeSchema = z.enum(instructionModeValues);
@@ -74,6 +78,9 @@ export const claudeThreadStartParamsSchema = z.object({
     retryMs: 600_000,
     maxAttempts: 0,
   }),
+  cacheStatsPolicy: claudeCacheStatsPolicySchema.default(
+    DEFAULT_CLAUDE_CACHE_STATS_POLICY,
+  ),
   memoryEnabled: z.boolean().optional(),
   providerSubagentsEnabled: z.boolean().optional(),
   instructionMode: bridgeInstructionModeSchema,
@@ -110,6 +117,7 @@ export const claudeTurnStartParamsSchema = z.object({
   autoApprovePlans: z.boolean().optional(),
   autoApprovePlansThreadScoped: z.boolean().optional(),
   contextUsagePolicy: claudeContextUsagePolicySchema.optional(),
+  cacheStatsPolicy: claudeCacheStatsPolicySchema.optional(),
   memoryEnabled: z.boolean().optional(),
   providerSubagentsEnabled: z.boolean().optional(),
   config: z.record(z.string(), z.unknown()).optional(),
