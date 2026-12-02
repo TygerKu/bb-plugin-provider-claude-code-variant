@@ -1231,6 +1231,18 @@ describe("bridge", () => {
         uuid: `00000000-0000-4000-8000-${args.id}`,
         session_id: "session-1",
       }) satisfies SDKMessage;
+    const apiRetryMessage = (uuid: string) =>
+      ({
+        type: "system",
+        subtype: "api_retry",
+        attempt: 1,
+        max_retries: 10,
+        retry_delay_ms: 557,
+        error_status: 502,
+        error: "server_error",
+        uuid,
+        session_id: "session-1",
+      }) as unknown as SDKMessage;
     try {
       bridge.sendRequest(1, "thread/start", {
         threadId,
@@ -1268,6 +1280,11 @@ describe("bridge", () => {
       queries[0].emit(assistantMessage({ id: "msg_1", input: 1_000, read: 9_000, write: 0 }));
       // Claude Code forwards the same message again; it must count once.
       queries[0].emit(assistantMessage({ id: "msg_1", input: 1_000, read: 9_000, write: 0 }));
+      // A refused attempt that will be retried is a retry, not a request.
+      queries[0].emit(apiRetryMessage("00000000-0000-4000-8000-000000000011"));
+      // The SDK can forward the same retry message again; it must count once.
+      queries[0].emit(apiRetryMessage("00000000-0000-4000-8000-000000000011"));
+      queries[0].emit(apiRetryMessage("00000000-0000-4000-8000-000000000012"));
       // A subagent request always starts cold and is not the thread's prompt.
       queries[0].emit(
         assistantMessage({
@@ -1284,6 +1301,7 @@ describe("bridge", () => {
           averageHitPercent: 90,
           consecutiveLow: 0,
           stopped: false,
+          totals: { requests: 1, failedRequests: 0, retriedAttempts: 2 },
         }),
       );
 

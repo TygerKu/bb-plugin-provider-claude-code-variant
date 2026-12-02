@@ -68,6 +68,15 @@ export const claudeCacheStatsTotalsSchema = z.object({
   requests: z.number().int().nonnegative().default(0),
   failedRequests: z.number().int().nonnegative().default(0),
   /**
+   * API attempts the provider refused and Claude Code retried with backoff.
+   *
+   * A retried attempt never finished its request, so it is not counted in
+   * `requests` or `failedRequests`; the eventual retry usually does finish it.
+   * The card counts them anyway, because a gateway answering HTTP 502 several
+   * times is a real error the request-success rate would otherwise hide.
+   */
+  retriedAttempts: z.number().int().nonnegative().default(0),
+  /**
    * Requests whose cache hit fell under the threshold in force when they were
    * recorded. Unlike `consecutiveLow` this never resets, so the card can show
    * how often the thread missed the cache in total.
@@ -291,6 +300,7 @@ export class ClaudeCacheStatsTracker {
     { durationMs: number; outputTokens: number }
   >();
   private readonly failed = new Set<string>();
+  private readonly retried = new Set<string>();
 
   constructor(private policy: ClaudeCacheStatsPolicy = DEFAULT_CLAUDE_CACHE_STATS_POLICY) {}
 
@@ -515,6 +525,28 @@ export class ClaudeCacheStatsTracker {
     this.totals = {
       ...this.totals,
       failedRequests: this.totals.failedRequests + 1,
+      startedAt: this.totals.startedAt ?? at,
+      updatedAt: at,
+    };
+    return true;
+  }
+
+  /**
+   * Counts one retried API attempt, once per SDK message.
+   *
+   * The attempt is not a request: Claude Code retries it and the retry or a
+   * later attempt finishes the request, which reports its own usage sample.
+   * So this only bumps `retriedAttempts`, leaving `requests` and the success
+   * rate describing finished requests.
+   */
+  recordRetry(retryId: string, at: number = Date.now()): boolean {
+    if (this.retried.has(retryId)) {
+      return false;
+    }
+    this.retried.add(retryId);
+    this.totals = {
+      ...this.totals,
+      retriedAttempts: this.totals.retriedAttempts + 1,
       startedAt: this.totals.startedAt ?? at,
       updatedAt: at,
     };

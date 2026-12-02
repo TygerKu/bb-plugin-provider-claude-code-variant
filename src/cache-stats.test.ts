@@ -355,6 +355,20 @@ describe("ClaudeCacheStatsTracker lifetime totals", () => {
     });
   });
 
+  it("counts a retried attempt once without calling it a request", () => {
+    const tracker = new ClaudeCacheStatsTracker(policy());
+    expect(tracker.recordRetry("retry_1", 5)).toBe(true);
+    expect(tracker.recordRetry("retry_1", 6)).toBe(false);
+    tracker.recordRetry("retry_2", 7);
+    // The retry that finished the request reports its own usage sample.
+    record(tracker, "msg_1", 1_000, 0, 0);
+    expect(tracker.snapshot(context).totals).toMatchObject({
+      requests: 1,
+      failedRequests: 0,
+      retriedAttempts: 2,
+    });
+  });
+
   it("adds tool time, compactions, and per-turn API time", () => {
     const tracker = new ClaudeCacheStatsTracker(policy());
     tracker.recordToolDuration(1_500);

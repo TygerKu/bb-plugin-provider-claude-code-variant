@@ -4,6 +4,7 @@ import {
   ClaudeCacheStatsStreamReader,
   describeClaudeCacheStatsStop,
   readClaudeCacheStatsMessage,
+  readClaudeCacheStatsRetryId,
   readClaudeCacheStatsTurn,
 } from "./cache-stats.js";
 
@@ -116,6 +117,48 @@ describe("readClaudeCacheStatsMessage", () => {
         subtype: "success",
         usage: { input_tokens: 5, cache_read_input_tokens: 5 },
       } as SDKMessage),
+    ).toBeNull();
+  });
+});
+
+describe("readClaudeCacheStatsRetryId", () => {
+  const retry = (uuid: string): SDKMessage =>
+    ({
+      type: "system",
+      subtype: "api_retry",
+      attempt: 1,
+      max_retries: 10,
+      retry_delay_ms: 557,
+      error_status: 502,
+      error: "server_error",
+      uuid,
+      session_id: "session-1",
+    }) as unknown as SDKMessage;
+
+  it("keys a retried attempt by its SDK uuid", () => {
+    expect(readClaudeCacheStatsRetryId(retry("retry-1"))).toBe("retry-1");
+  });
+
+  it("ignores other system messages and messages without a uuid", () => {
+    expect(
+      readClaudeCacheStatsRetryId({
+        type: "system",
+        subtype: "init",
+        uuid: "init-1",
+        session_id: "session-1",
+      } as unknown as SDKMessage),
+    ).toBeNull();
+    expect(
+      readClaudeCacheStatsRetryId({
+        type: "system",
+        subtype: "api_retry",
+        attempt: 1,
+        max_retries: 10,
+        retry_delay_ms: 557,
+        error_status: 502,
+        error: "server_error",
+        session_id: "session-1",
+      } as unknown as SDKMessage),
     ).toBeNull();
   });
 });

@@ -46,6 +46,7 @@ import {
   isClaudeCacheStatsFailure,
   readClaudeCacheStatsMessage,
   readClaudeCacheStatsRequestId,
+  readClaudeCacheStatsRetryId,
   readClaudeCacheStatsTurn,
 } from "./cache-stats.js";
 import {
@@ -1938,6 +1939,13 @@ function createOnSdkMessage(
       if (threadSession.attachment.cacheStats.recordFailure(requestId)) {
         publishCacheStats(threadSession, args.threadIdRef.current);
       }
+    }
+    const retryId = readClaudeCacheStatsRetryId(message);
+    if (
+      retryId !== null &&
+      threadSession.attachment.cacheStats.recordRetry(retryId)
+    ) {
+      publishCacheStats(threadSession, args.threadIdRef.current);
     }
     if (message.type === "system" && message.subtype === "init") {
       publishSessionOptions(

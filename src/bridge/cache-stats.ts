@@ -4,6 +4,7 @@ import {
   type ClaudeCacheStatsSample,
 } from "../cache-stats.js";
 import {
+  claudeApiRetryMessageSchema,
   claudeAssistantUsageMessageSchema,
   streamMessageDeltaSchema,
 } from "../schemas.js";
@@ -29,6 +30,24 @@ export function isClaudeCacheStatsFailure(message: SDKMessage): boolean {
   }
   const record = message as { error?: unknown };
   return typeof record.error === "string" && record.error.length > 0;
+}
+
+/**
+ * The SDK id of a retried API attempt, or null for any other message.
+ *
+ * Claude Code emits one `api_retry` message per refused attempt before it
+ * waits and tries again; its uuid makes a repeated forward count once.
+ */
+export function readClaudeCacheStatsRetryId(
+  message: SDKMessage,
+): string | null {
+  if (!claudeApiRetryMessageSchema.safeParse(message).success) {
+    return null;
+  }
+  const record = message as { uuid?: unknown };
+  return typeof record.uuid === "string" && record.uuid.length > 0
+    ? record.uuid
+    : null;
 }
 
 function readMessageId(message: SDKMessage): string | null {

@@ -387,6 +387,15 @@ function SessionTotals({ state }: { state: ClaudeCacheStatsState }) {
             ? "var(--bbcc-miss)"
             : "var(--bbcc-hit)"
         }
+        title="A request that never produced a response after all retries. An attempt the provider refused and Claude Code retried successfully is counted under Retried attempts instead."
+      />
+      <DetailRow
+        label="Retried attempts"
+        value={totals.retriedAttempts.toLocaleString()}
+        valueColor={
+          totals.retriedAttempts > 0 ? "var(--bbcc-miss)" : "var(--bbcc-hit)"
+        }
+        title="API attempts the provider refused (for example HTTP 502) and Claude Code retried with backoff. Usually the retry finishes the request, so these are not counted as failed requests."
       />
       <DetailRow
         label={`Low-hit requests (under ${formatPercent(state.minHitPercent)})`}
