@@ -163,8 +163,9 @@ function contextFillColor(state: ClaudeCacheStatsState): string {
 
 /**
  * The header's context reading, e.g. "ctx 51k/889k 6%", with each part in its
- * own colour so the eye can tell them apart: the label in brown, the fill and
- * its share in `contextFillColor`, and the window muted like a unit.
+ * own colour so the eye can tell them apart: the label in the context accent,
+ * the fill and its share in `contextFillColor`, and the window muted like a
+ * unit.
  */
 function ContextStat({ state }: { state: ClaudeCacheStatsState }) {
   const used = state.contextUsedTokens;
@@ -179,7 +180,7 @@ function ContextStat({ state }: { state: ClaudeCacheStatsState }) {
       className="shrink-0 tabular-nums"
       title="Context window use"
     >
-      <span className="text-[var(--bbcc-context-label)]">ctx </span>
+      <span className="text-[var(--bbcc-context)]">ctx </span>
       <span className="font-medium" style={{ color: fillColor }}>
         {used === null ? "?" : formatTokens(used)}
       </span>

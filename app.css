@@ -3,9 +3,9 @@
  * The light values are the palette the gateway's own usage table uses, so a
  * glance at either reads the same: teal for throughput, green for a healthy
  * cache, orange for a miss, amber for time, blue for the running average and
- * the context fill, brown for the context label that names it, and a dark red
- * for a context that is nearly full. bb swaps `.dark` on the root for dark
- * themes, where the same hues are lifted to stay readable on a dark surface.
+ * the context fill, and a dark red for a context that is nearly full. bb
+ * swaps `.dark` on the root for dark themes, where the same hues are lifted to
+ * stay readable on a dark surface.
  */
 :root {
   --bbcc-speed: #0d9488;
@@ -14,7 +14,6 @@
   --bbcc-time: #d97706;
   --bbcc-average: #0284c7;
   --bbcc-context: #1d4ed8;
-  --bbcc-context-label: #8a5a44;
   --bbcc-critical: #991b1b;
 }
 
@@ -25,6 +24,5 @@
   --bbcc-time: #fbbf24;
   --bbcc-average: #38bdf8;
   --bbcc-context: #93c5fd;
-  --bbcc-context-label: #d2a679;
   --bbcc-critical: #dc2626;
 }
