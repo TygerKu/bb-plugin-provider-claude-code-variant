@@ -457,12 +457,15 @@ function createSystemInitMessage(sessionId: string): SDKMessage {
   };
 }
 
-function createSuccessfulResultMessage(sessionId: string): SDKMessage {
+function createSuccessfulResultMessage(
+  sessionId: string,
+  durationApiMs = 1,
+): SDKMessage {
   return {
     type: "result",
     subtype: "success",
     duration_ms: 1,
-    duration_api_ms: 1,
+    duration_api_ms: durationApiMs,
     is_error: false,
     num_turns: 1,
     result: "ok",
@@ -1442,8 +1445,10 @@ describe("bridge", () => {
         }),
       );
 
-      // The compaction completes the turn without reporting a post size; the
-      // card must not fall back to a dash while it waits for the next request.
+      // Hold the bridge's clock: the status records the start, then the
+      // boundary reads the clock again 21.5s later.
+      const clock = { now: Date.now() };
+      const nowSpy = vi.spyOn(Date, "now").mockImplementation(() => clock.now);
       queries[0].emit({
         type: "system",
         subtype: "status",
@@ -1451,6 +1456,10 @@ describe("bridge", () => {
         uuid: "00000000-0000-4000-8000-000000000002",
         session_id: threadId,
       });
+      // The bridge consumes the stream on its own task, so one macrotask
+      // yields until the status has been recorded.
+      await new Promise((resolve) => setTimeout(resolve, 50));
+      clock.now += 21_562;
       queries[0].emit({
         type: "system",
         subtype: "compact_boundary",
@@ -1462,13 +1471,32 @@ describe("bridge", () => {
           post_tokens: 11_977,
         },
       });
-      // The boundary reports the summary alone; the probe that follows reports
-      // the whole session, the way bb's own context meter reads it.
-      await vi.waitFor(() =>
-        expect(cacheStates().at(-1)).toMatchObject({
-          contextUsedTokens: 31_056,
-          totals: { compactions: 1 },
-        }),
+      // The CLI's ledger resets at the boundary, so the turn's result reports
+      // zero API time; the compaction's own span must survive it. The clock
+      // stays mocked until that result is consumed.
+      queries[0].emit(createSuccessfulResultMessage(threadId, 0));
+      await new Promise((resolve) => setTimeout(resolve, 50));
+      nowSpy.mockRestore();
+      // The probe re-measures the context size after a compaction, so its
+      // extra publish fixes the card's context reading; the API time is the
+      // compaction's span and must survive the reset-ledger result.
+      await vi.waitFor(
+        () => {
+          expect(cacheStates()).toContainEqual(
+            expect.objectContaining({
+              contextUsedTokens: 31_056,
+              lastApiDurationMs: 21_562,
+              lastRequestLatencyMs: 21_562,
+            }),
+          );
+          expect(cacheStates().at(-1)).toMatchObject({
+            contextUsedTokens: 31_056,
+            totals: { compactions: 1 },
+            lastApiDurationMs: 21_562,
+            lastRequestLatencyMs: 21_562,
+          });
+        },
+        { timeout: 2_000 },
       );
     } finally {
       await stopBridgeThread({ bridge, queries, threadId });

@@ -275,6 +275,8 @@ interface ClaudeSessionRestart {
 }
 
 interface ThreadSession {
+  /** When the CLI reported it began a compaction; drives the span recorded at the boundary. */
+  cacheStatsCompactionStartedAt: number | null;
   cacheStatsStream: ClaudeCacheStatsStreamReader;
   /** Tool calls whose start time is known and whose result has not arrived. */
   cacheStatsToolStarts: Map<string, number>;
@@ -1286,6 +1288,7 @@ function createThreadSession(attachment: ThreadAttachment): ThreadSession {
     })),
   );
   const threadSession: ThreadSession = {
+    cacheStatsCompactionStartedAt: null,
     cacheStatsStream: new ClaudeCacheStatsStreamReader(),
     cacheStatsToolStarts: new Map(),
     cacheStatsTurnFinished: false,
@@ -1824,10 +1827,29 @@ function recordCacheStatsMessage(
   }
   if (message.type === "system" && message.subtype === "compact_boundary") {
     tracker.recordCompaction();
+    // The CLI reports no API time for a compaction: the result that follows
+    // it carries a reset ledger, so the card reported a compaction that took
+    // seconds as 0ms. Its own span is the one measurement available.
+    if (threadSession.cacheStatsCompactionStartedAt !== null) {
+      tracker.recordCompactionDuration(
+        Date.now() - threadSession.cacheStatsCompactionStartedAt,
+      );
+      threadSession.cacheStatsCompactionStartedAt = null;
+    }
     publishCacheStats(threadSession, threadId);
     return;
   }
   if (message.type === "assistant") {
+    return;
+  }
+  // A compaction is one request with no tools, so the span from this status
+  // to the boundary is a real API time even though the CLI reports none.
+  if (
+    message.type === "system" &&
+    message.subtype === "status" &&
+    (message as { status?: unknown }).status === "compacting"
+  ) {
+    threadSession.cacheStatsCompactionStartedAt = Date.now();
     return;
   }
   // Tool time: a tool call starts with its assistant `tool_use` block and ends
@@ -3021,6 +3043,7 @@ async function runTurnInput(
   );
 
   try {
+    threadSession.cacheStatsCompactionStartedAt = null;
     threadSession.cacheStatsStream.noteRequestStart();
     threadSession.cacheStatsTurnFinished = false;
     threadSession.cacheStatsTurnSawRequestTiming = false;

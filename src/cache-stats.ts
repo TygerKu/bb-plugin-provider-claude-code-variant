@@ -86,7 +86,10 @@ export const claudeCacheStatsTotalsSchema = z.object({
   outputTokens: z.number().int().nonnegative().default(0),
   cacheReadInputTokens: z.number().int().nonnegative().default(0),
   cacheWriteInputTokens: z.number().int().nonnegative().default(0),
-  /** Sum of the API time Claude Code measured for finished turns. */
+  /**
+   * Sum of the API time measured for finished turns: each request Claude Code
+   * reported, plus a compaction the bridge timed itself.
+   */
   apiDurationMs: z.number().int().nonnegative().default(0),
   /** Sum of the wall time tool calls spent between their start and result. */
   toolDurationMs: z.number().int().nonnegative().default(0),
@@ -451,10 +454,15 @@ export class ClaudeCacheStatsTracker {
    *
    * The CLI reports session-cumulative API time, so the turn's share is the
    * growth since the previous result. A value below the previous one means a
-   * new CLI process (or a reset ledger) started over, and the value already is
-   * the turn's own. `applyToLast: false` keeps the card on the last request's
-   * own readings, which is what the bridge does whenever it timed the turn's
-   * requests itself; the turn figure is then only a cross-check.
+   * new CLI process started over, and the value already is the turn's own.
+   * A result reporting no API time at all carries no reading: a compaction
+   * resets the CLI's ledger and the result that follows it reports the reset
+   * as the turn's own zero, so the previous total is kept and the next turn is
+   * still differenced against it rather than against zero.
+   *
+   * `applyToLast: false` keeps the card on the last request's own readings,
+   * which is what the bridge does whenever it timed the turn's requests
+   * itself; the turn figure is then only a cross-check.
    *
    * Returns the turn's own API time, or null when the result carried none.
    */
@@ -465,7 +473,7 @@ export class ClaudeCacheStatsTracker {
     const cumulativeApiDurationMs =
       typeof turn.cumulativeApiDurationMs === "number" &&
       Number.isFinite(turn.cumulativeApiDurationMs) &&
-      turn.cumulativeApiDurationMs >= 0
+      turn.cumulativeApiDurationMs > 0
         ? Math.round(turn.cumulativeApiDurationMs)
         : null;
     let apiDurationMs: number | null = null;
@@ -642,6 +650,29 @@ export class ClaudeCacheStatsTracker {
     this.totals = {
       ...this.totals,
       compactions: this.totals.compactions + 1,
+      updatedAt: at,
+    };
+  }
+
+  /**
+   * Records the time a compaction spent in the CLI, and adopts it as the last
+   * reading.
+   *
+   * A compaction is one request with no tools, so its wall time is its API
+   * time. The CLI reports nothing for it — the result that follows carries the
+   * reset ledger as zero — so without this the card shows a compaction that
+   * took seconds as 0ms.
+   */
+  recordCompactionDuration(durationMs: number, at: number = Date.now()): void {
+    if (!Number.isFinite(durationMs) || durationMs <= 0) {
+      return;
+    }
+    const measured = Math.round(durationMs);
+    this.lastRequestLatencyMs = measured;
+    this.lastApiDurationMs = measured;
+    this.totals = {
+      ...this.totals,
+      apiDurationMs: this.totals.apiDurationMs + measured,
       updatedAt: at,
     };
   }

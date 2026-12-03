@@ -276,6 +276,56 @@ describe("ClaudeCacheStatsTracker turn and speed readings", () => {
     });
   });
 
+  it("keeps the previous readings when a compaction resets the ledger to zero", () => {
+    const tracker = new ClaudeCacheStatsTracker(policy());
+    const context = { contextUsedTokens: null, contextWindowTokens: null };
+    tracker.recordTurn({ cumulativeApiDurationMs: 1_069_150, outputTokens: 75 });
+    tracker.recordRequestTiming({
+      messageId: "m_before_compaction",
+      latencyMs: 20_862,
+      tokensPerSecond: 3.6,
+      outputTokens: 75,
+    });
+    // The compaction zeroed the CLI's ledger; the result that follows reports
+    // the reset as the turn's whole API time.
+    expect(
+      tracker.recordTurn({ cumulativeApiDurationMs: 0, outputTokens: 0 }),
+    ).toBeNull();
+    expect(tracker.snapshot(context)).toMatchObject({
+      lastApiDurationMs: 20_862,
+      lastRequestLatencyMs: 20_862,
+      lastTokensPerSecond: 3.6,
+    });
+    // A later turn is still differenced against the last real total, not zero.
+    expect(
+      tracker.recordTurn({ cumulativeApiDurationMs: 1_071_150, outputTokens: 10 }),
+    ).toBe(2_000);
+  });
+
+  it("adopts a compaction's own span as the last API time", () => {
+    const tracker = new ClaudeCacheStatsTracker(policy());
+    const context = { contextUsedTokens: null, contextWindowTokens: null };
+    tracker.recordRequestTiming({
+      messageId: "m1",
+      latencyMs: 20_862,
+      tokensPerSecond: 3.6,
+    });
+    tracker.recordCompaction();
+    tracker.recordCompactionDuration(21_562);
+    expect(tracker.snapshot(context)).toMatchObject({
+      lastApiDurationMs: 21_562,
+      lastRequestLatencyMs: 21_562,
+      lastTokensPerSecond: 3.6,
+    });
+    expect(tracker.snapshot(context).totals).toMatchObject({
+      compactions: 1,
+      apiDurationMs: 42_424,
+    });
+    tracker.recordCompactionDuration(0);
+    tracker.recordCompactionDuration(Number.NaN);
+    expect(tracker.snapshot(context).totals.apiDurationMs).toBe(42_424);
+  });
+
   it("keeps the session total across a restart so the next turn stays a delta", () => {
     const tracker = new ClaudeCacheStatsTracker(policy());
     tracker.recordTurn({ cumulativeApiDurationMs: 18_784, outputTokens: 100 });
