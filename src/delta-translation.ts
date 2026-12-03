@@ -711,6 +711,16 @@ export function createClaudeDeltaTranslator(
       if (isTurnStartSuppressed(state)) {
         return [];
       }
+      // The CLI repeats this status while one compaction runs (a 36s run
+      // reported it at 0s and again at 30s). Re-opening the item duplicated
+      // the row and left the first one unfinished, so only the first status of
+      // a compaction opens it; a new segment is a new compaction.
+      if (
+        state.openCompaction !== undefined &&
+        state.openCompaction.segment === state.mirror.segment
+      ) {
+        return [];
+      }
       const deltas = withMirror(state, [
         { kind: "turn.open" },
         {

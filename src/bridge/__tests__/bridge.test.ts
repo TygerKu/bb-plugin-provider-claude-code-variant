@@ -1445,8 +1445,9 @@ describe("bridge", () => {
         }),
       );
 
-      // Hold the bridge's clock: the status records the start, then the
-      // boundary reads the clock again 21.5s later.
+      // Hold the bridge's clock: the first status records the start, the CLI
+      // repeats the status 30s in, and the boundary reads the clock 6.5s after
+      // that. The span must cover the whole compaction, not its tail.
       const clock = { now: Date.now() };
       const nowSpy = vi.spyOn(Date, "now").mockImplementation(() => clock.now);
       queries[0].emit({
@@ -1459,11 +1460,20 @@ describe("bridge", () => {
       // The bridge consumes the stream on its own task, so one macrotask
       // yields until the status has been recorded.
       await new Promise((resolve) => setTimeout(resolve, 50));
-      clock.now += 21_562;
+      clock.now += 30_000;
+      queries[0].emit({
+        type: "system",
+        subtype: "status",
+        status: "compacting",
+        uuid: "00000000-0000-4000-8000-000000000003",
+        session_id: threadId,
+      });
+      await new Promise((resolve) => setTimeout(resolve, 50));
+      clock.now += 6_487;
       queries[0].emit({
         type: "system",
         subtype: "compact_boundary",
-        uuid: "00000000-0000-4000-8000-000000000002",
+        uuid: "00000000-0000-4000-8000-000000000004",
         session_id: threadId,
         compact_metadata: {
           trigger: "manual",
@@ -1485,15 +1495,15 @@ describe("bridge", () => {
           expect(cacheStates()).toContainEqual(
             expect.objectContaining({
               contextUsedTokens: 31_056,
-              lastApiDurationMs: 21_562,
-              lastRequestLatencyMs: 21_562,
+              lastApiDurationMs: 36_487,
+              lastRequestLatencyMs: 36_487,
             }),
           );
           expect(cacheStates().at(-1)).toMatchObject({
             contextUsedTokens: 31_056,
             totals: { compactions: 1 },
-            lastApiDurationMs: 21_562,
-            lastRequestLatencyMs: 21_562,
+            lastApiDurationMs: 36_487,
+            lastRequestLatencyMs: 36_487,
           });
         },
         { timeout: 2_000 },

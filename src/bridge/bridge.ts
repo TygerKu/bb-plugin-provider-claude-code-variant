@@ -1844,12 +1844,15 @@ function recordCacheStatsMessage(
   }
   // A compaction is one request with no tools, so the span from this status
   // to the boundary is a real API time even though the CLI reports none.
+  // The CLI repeats the status while a compaction runs — a 36s compaction
+  // reported it at 0s and again at 30s — so only the first one starts the
+  // clock; re-arming on the repeat measured the tail of the run.
   if (
     message.type === "system" &&
     message.subtype === "status" &&
     (message as { status?: unknown }).status === "compacting"
   ) {
-    threadSession.cacheStatsCompactionStartedAt = Date.now();
+    threadSession.cacheStatsCompactionStartedAt ??= Date.now();
     return;
   }
   // Tool time: a tool call starts with its assistant `tool_use` block and ends

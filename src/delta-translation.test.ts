@@ -1680,6 +1680,43 @@ describe("claude compaction", () => {
     );
   });
 
+  it("opens one compaction item when the CLI repeats the status", () => {
+    const harness = createClaudeDeltaHarness();
+    const first = harness.translate({
+      type: "system",
+      subtype: "status",
+      status: "compacting",
+      session_id: "sess-1",
+    });
+    const startedItem = first.find((event) => event.type === "item/started");
+
+    // A 36s compaction reported the status at 0s and again at 30s; the repeat
+    // must not open a second row or leave the first one unfinished.
+    const repeated = harness.translate({
+      type: "system",
+      subtype: "status",
+      status: "compacting",
+      session_id: "sess-1",
+    });
+    expect(
+      repeated.filter((event) => event.type === "item/started"),
+    ).toHaveLength(0);
+
+    const completed = harness.translate({
+      type: "system",
+      subtype: "status",
+      status: null,
+      session_id: "sess-1",
+    });
+    expect(
+      completed.filter((event) => event.type === "item/completed"),
+    ).toEqual([
+      expect.objectContaining({
+        item: expect.objectContaining({ id: startedItem?.item.id }),
+      }),
+    ]);
+  });
+
   it("status null completes the open compaction item", () => {
     const harness = createClaudeDeltaHarness();
     const started = harness.translate({
